@@ -57,7 +57,8 @@ def to_documents(
     """Pair chunks with their embeddings as index documents.
 
     The document shape is the index schema and nothing else — the
-    chunk's ``section`` heading is deliberately not pushed.
+    chunk's ``section`` field is not pushed on its own: the heading is
+    already the first line of ``content`` and the anchor of ``url``.
     """
     if len(chunks) != len(embeddings):
         raise ValueError(

@@ -2,7 +2,7 @@
 
 import pytest
 
-from ingest.chunking import chunk_article, chunk_kb
+from ingest.chunking import chunk_article, chunk_kb, github_anchor
 
 REF = "0123456789abcdef0123456789abcdef01234567"
 
@@ -50,20 +50,36 @@ def test_chunks_split_on_headings_with_slugged_ids(tmp_path):
         "Reset the password",
     ]
     assert chunks[0].title == "Reset your password"
-    assert (
-        chunks[0].content == "Follow these steps if you have forgotten your password."
+    assert chunks[0].content == (
+        "When to use this article\n"
+        "Follow these steps if you have forgotten your password."
     )
 
 
-def test_citation_url_points_at_the_github_blob(tmp_path):
+def test_citation_url_points_at_the_section_on_github(tmp_path):
     path = tmp_path / "reset-password.md"
     path.write_text(ARTICLE, encoding="utf-8")
 
     chunks = chunk_article(path, "acme/it-demo", REF)
 
-    assert {chunk.url for chunk in chunks} == {
-        f"https://github.com/acme/it-demo/blob/{REF}/kb/reset-password.md"
-    }
+    blob = f"https://github.com/acme/it-demo/blob/{REF}/kb/reset-password.md"
+    assert [chunk.url for chunk in chunks] == [
+        f"{blob}#when-to-use-this-article",
+        f"{blob}#reset-the-password",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("heading", "anchor"),
+    [
+        ("Reset the password", "reset-the-password"),
+        ("Your first day: set up your account", "your-first-day-set-up-your-account"),
+        ("Wi-Fi at the office", "wi-fi-at-the-office"),
+        ("What's new?", "whats-new"),
+    ],
+)
+def test_github_anchor_matches_githubs_heading_ids(heading, anchor):
+    assert github_anchor(heading) == anchor
 
 
 def test_title_falls_back_to_the_file_stem(tmp_path):

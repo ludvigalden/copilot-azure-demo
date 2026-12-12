@@ -2,7 +2,10 @@
 
 Each article in ``kb/`` carries a ``title`` in its frontmatter and is
 divided into sections by ``## `` headings. One chunk is produced per
-section, with a citation URL pointing at the article on GitHub.
+section. Its content starts with the section heading on a line of its
+own, so the heading is searchable and the API can show which section a
+passage comes from, and its citation URL points at that section of the
+article on GitHub (the heading's anchor).
 """
 
 import re
@@ -43,11 +46,21 @@ def chunk_article(path: Path, repo: str, ref: str) -> list[Chunk]:
             id=f"{slug}-{number}",
             title=title,
             section=heading,
-            content=body,
-            url=url,
+            content=f"{heading}\n{body}",
+            url=f"{url}#{github_anchor(heading)}",
         )
         for number, (heading, body) in enumerate(_split_sections(text), start=1)
     ]
+
+
+def github_anchor(heading: str) -> str:
+    """Return the anchor GitHub gives a Markdown heading.
+
+    Lower-cased, punctuation other than hyphens dropped, spaces turned
+    into hyphens. The API derives the same anchor for the local stand-in.
+    """
+    kept = re.sub(r"[^\w\- ]", "", heading.strip().lower())
+    return kept.replace(" ", "-")
 
 
 def chunk_kb(kb_dir: Path, repo: str, ref: str) -> list[Chunk]:
