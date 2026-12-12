@@ -297,9 +297,15 @@ jobs:
           STAGING_TICKETS_RESOURCE_ID: ${{ vars.STAGING_TICKETS_RESOURCE_ID }}
           PRODUCTION_TICKETS_RESOURCE_ID: ${{ vars.PRODUCTION_TICKETS_RESOURCE_ID }}
           SHARED_PREFIX: ${{ vars.SHARED_PREFIX }}
-          INDEX: ${{ vars.INDEX_NAME || 'kb' }}
-          CHAT: ${{ vars.CHAT_DEPLOYMENT_NAME || 'chat' }}
-          EMBEDDING: ${{ vars.EMBEDDING_DEPLOYMENT_NAME || 'embedding' }}
+          # This job runs in the staging environment, so its INDEX_NAME and
+          # deployment names are staging's. Production's own names come from
+          # the PRODUCTION_* variables, defaulting as Terraform does.
+          STAGING_INDEX: ${{ vars.INDEX_NAME || 'kb' }}
+          STAGING_CHAT: ${{ vars.CHAT_DEPLOYMENT_NAME || 'chat' }}
+          STAGING_EMBEDDING: ${{ vars.EMBEDDING_DEPLOYMENT_NAME || 'embedding' }}
+          PRODUCTION_INDEX: ${{ vars.PRODUCTION_INDEX_NAME || 'kb' }}
+          PRODUCTION_CHAT: ${{ vars.PRODUCTION_CHAT_DEPLOYMENT_NAME || 'chat' }}
+          PRODUCTION_EMBEDDING: ${{ vars.PRODUCTION_EMBEDDING_DEPLOYMENT_NAME || 'embedding' }}
           PP: ${{ needs.changes.outputs.power_platform }}
           EVALUATION: ${{ needs.changes.outputs.evaluation }}
         run: |
@@ -332,8 +338,9 @@ jobs:
                       root + owner + '-rg/providers/Microsoft.CognitiveServices/accounts/' + owner + '-ai'
                   ),
                   'tickets_resource_id': os.environ[plane.upper() + '_TICKETS_RESOURCE_ID'],
-                  'index_name': os.environ['INDEX'], 'chat_deployment': os.environ['CHAT'],
-                  'embedding_deployment': os.environ['EMBEDDING'],
+                  'index_name': os.environ[plane.upper() + '_INDEX'],
+                  'chat_deployment': os.environ[plane.upper() + '_CHAT'],
+                  'embedding_deployment': os.environ[plane.upper() + '_EMBEDDING'],
               }
           Path('capture-targets.json').write_text(json.dumps(targets))
           PY
