@@ -1,12 +1,13 @@
 openapi: 3.0.3
 info:
   title: IT Support API
-  version: 0.1.0
+  version: 0.2.0
   description: >
     The action/integration API for the IT support demo: retrieval-augmented
     answers over the knowledge base, profile lookup for the signed-in caller,
-    and IT ticket creation. The TypeScript client, the C# server structure and
-    the Power Platform custom connector all derive from this document.
+    IT ticket creation and lookup, and the streamed agent conversation. The
+    TypeScript client, the Python server models and the Power Platform custom
+    connector all derive from this document.
   contact:
     name: Ludvig Aldén
 servers:
@@ -104,17 +105,47 @@ paths:
         "429":
           description: Too many requests from this client address.
   /tickets:
+    get:
+      operationId: ListMyTickets
+      summary: List my tickets
+      description: >
+        Lists the caller's tickets, newest first. A signed-in caller sees the
+        tickets recorded under their own identity. An anonymous caller sees
+        only the guest tickets opened under the guest session named by the
+        X-Guest-Session header, and none without it. Requests are rate
+        limited per client address; beyond the limit the endpoint answers 429.
+      tags:
+        - it-support
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/GuestSession"
+      responses:
+        "200":
+          description: The caller's tickets.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TicketList"
+        "401":
+          description: Presented credentials failed authentication.
+        "429":
+          description: Too many requests from this client address.
     post:
       operationId: CreateTicket
       summary: Create support ticket
       description: >
         Creates an IT ticket and returns it with its number. The caller is
         taken from the access token when one is presented and recorded as a
-        guest otherwise — never from the request body. Requests are rate
-        limited per client address; beyond the limit the endpoint answers 429.
+        guest otherwise — never from the request body. A guest ticket is
+        tagged with the guest session from the X-Guest-Session header, which
+        only scopes which guest tickets the same session can list later.
+        Requests are rate limited per client address; beyond the limit the
+        endpoint answers 429.
       tags:
         - it-support
       security: []
+      parameters:
+        - $ref: "#/components/parameters/GuestSession"
       requestBody:
         required: true
         content:
@@ -134,7 +165,95 @@ paths:
           description: Presented credentials failed authentication.
         "429":
           description: Too many requests from this client address.
+  /tickets/{number}:
+    get:
+      operationId: GetTicket
+      summary: Get one of my tickets
+      description: >
+        Returns one of the caller's tickets by number. A ticket that exists
+        but belongs to someone else answers 404, the same as one that does
+        not exist, so numbers cannot be probed.
+      tags:
+        - it-support
+      security: []
+      parameters:
+        - name: number
+          in: path
+          required: true
+          description: The ticket number, on the form IT-yyyyMMdd-XXXX.
+          x-ms-summary: Ticket number
+          schema:
+            type: string
+            maxLength: 32
+        - $ref: "#/components/parameters/GuestSession"
+      responses:
+        "200":
+          description: The ticket.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Ticket"
+        "401":
+          description: Presented credentials failed authentication.
+        "404":
+          description: No ticket of the caller's carries this number.
+        "429":
+          description: Too many requests from this client address.
+  /chat:
+    post:
+      operationId: Chat
+      summary: Converse with the assistant
+      description: >
+        Runs one turn of the agent conversation and streams it as
+        server-sent events. Each event is one JSON object whose type follows
+        the AG-UI event vocabulary: the run lifecycle, the visible steps
+        (rewrite, search, rerank, grade, answer, tool calls), the answer text
+        as it is generated, and typed interface components (sources,
+        checklists, ticket drafts, tickets, profile, follow-ups) carried in
+        CUSTOM events. A turn that drafts a ticket ends with the outcome
+        interrupt; the client resumes it with the person's decision, and
+        nothing is created before that decision. Anonymous callers are
+        served as guests. Requests are rate limited per client address;
+        beyond the limit the endpoint answers 429.
+      tags:
+        - it-support
+      security: []
+      x-ms-visibility: internal
+      parameters:
+        - $ref: "#/components/parameters/GuestSession"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatRequest"
+      responses:
+        "200":
+          description: The turn, as a stream of server-sent events.
+          content:
+            text/event-stream:
+              schema:
+                $ref: "#/components/schemas/ChatEvent"
+        "400":
+          description: The request body was malformed.
+        "401":
+          description: Presented credentials failed authentication.
+        "429":
+          description: Too many requests from this client address.
 components:
+  parameters:
+    GuestSession:
+      name: X-Guest-Session
+      in: header
+      required: false
+      description: >
+        An opaque guest-session identifier the client generates and keeps.
+        It scopes which guest tickets an anonymous caller can list; it never
+        names the caller on a ticket and is ignored for signed-in callers.
+      x-ms-summary: Guest session
+      schema:
+        type: string
+        maxLength: 64
   securitySchemes:
     entra:
       type: oauth2
@@ -283,6 +402,13 @@ components:
           description: The retrieved chunks, for evaluation.
           items:
             $ref: "#/components/schemas/RetrievedChunk"
+        sources:
+          type: array
+          description: >
+            The passages the answer cites, numbered as the answer text cites
+            them ([1], [2], ...).
+          items:
+            $ref: "#/components/schemas/Source"
     CreateTicketRequest:
       type: object
       description: A request to create an IT ticket.
@@ -291,14 +417,18 @@ components:
       properties:
         shortDescription:
           type: string
+          minLength: 1
           maxLength: 160
           x-ms-summary: Short description
           description: A one-line summary of the problem.
         description:
           type: string
           nullable: true
+          maxLength: 4000
           x-ms-summary: Description
           description: A longer description of the problem.
+        urgency:
+          $ref: "#/components/schemas/Urgency"
     Ticket:
       type: object
       description: A created IT ticket.
@@ -307,6 +437,8 @@ components:
         - shortDescription
         - caller
         - createdAt
+        - status
+        - urgency
       properties:
         number:
           type: string
@@ -327,3 +459,617 @@ components:
           type: string
           description: When the ticket was created.
           format: date-time
+        description:
+          type: string
+          nullable: true
+          description: The ticket's longer description, when one was given.
+        status:
+          $ref: "#/components/schemas/TicketStatus"
+        urgency:
+          $ref: "#/components/schemas/Urgency"
+    Urgency:
+      type: string
+      description: How urgent the caller says the problem is; normal when not given.
+      enum:
+        - low
+        - normal
+        - high
+    TicketStatus:
+      type: string
+      description: Where the ticket stands in the ticketing system.
+      enum:
+        - new
+        - in_progress
+        - on_hold
+        - resolved
+        - closed
+    TicketList:
+      type: object
+      description: The caller's tickets, newest first.
+      required:
+        - tickets
+        - scope
+      properties:
+        tickets:
+          type: array
+          description: The tickets.
+          items:
+            $ref: "#/components/schemas/Ticket"
+        scope:
+          type: string
+          description: >
+            caller when the list is the signed-in caller's own tickets;
+            guest_session when it is the guest tickets of one guest session.
+          enum:
+            - caller
+            - guest_session
+    Source:
+      type: object
+      description: One cited knowledge-base passage.
+      required:
+        - index
+        - id
+        - title
+        - section
+        - url
+        - passage
+      properties:
+        index:
+          type: integer
+          minimum: 1
+          description: The number the answer cites the passage by.
+        id:
+          type: string
+          description: The passage's index document id (article slug and section number).
+        title:
+          type: string
+          description: The article's title.
+        section:
+          type: string
+          description: The heading of the section the passage is.
+        url:
+          type: string
+          description: A link to the section in the article.
+        passage:
+          type: string
+          description: The passage text.
+        score:
+          type: number
+          nullable: true
+          description: The reranker's relevance score, when the ranker gives one.
+    ChatTurn:
+      type: object
+      description: One earlier turn of the conversation, as context.
+      required:
+        - role
+        - text
+      properties:
+        role:
+          type: string
+          description: Who spoke.
+          enum:
+            - user
+            - assistant
+        text:
+          type: string
+          maxLength: 4000
+          description: What was said.
+    TicketDecision:
+      type: object
+      description: The person's decision on a drafted ticket.
+      required:
+        - runId
+        - action
+      properties:
+        runId:
+          type: string
+          maxLength: 64
+          description: The run that drafted the ticket and waits for the decision.
+        action:
+          type: string
+          description: confirm creates the ticket as edited; cancel discards the draft.
+          enum:
+            - confirm
+            - cancel
+        shortDescription:
+          type: string
+          maxLength: 160
+          description: The summary as the person confirmed it.
+        description:
+          type: string
+          nullable: true
+          maxLength: 4000
+          description: The description as the person confirmed it.
+        urgency:
+          $ref: "#/components/schemas/Urgency"
+    ChatRequest:
+      type: object
+      description: >
+        One turn: either a new message, or the decision that resumes a run
+        waiting on a ticket draft.
+      properties:
+        threadId:
+          type: string
+          maxLength: 64
+          description: The client's conversation id, echoed in the run events.
+        message:
+          type: string
+          maxLength: 2000
+          description: The person's message.
+        history:
+          type: array
+          maxItems: 12
+          description: The most recent earlier turns, oldest first.
+          items:
+            $ref: "#/components/schemas/ChatTurn"
+        resume:
+          $ref: "#/components/schemas/TicketDecision"
+    ChatEvent:
+      description: One server-sent event of a chat turn.
+      oneOf:
+        - $ref: "#/components/schemas/RunStartedEvent"
+        - $ref: "#/components/schemas/RunFinishedEvent"
+        - $ref: "#/components/schemas/RunErrorEvent"
+        - $ref: "#/components/schemas/StepStartedEvent"
+        - $ref: "#/components/schemas/StepFinishedEvent"
+        - $ref: "#/components/schemas/TextMessageStartEvent"
+        - $ref: "#/components/schemas/TextMessageContentEvent"
+        - $ref: "#/components/schemas/TextMessageEndEvent"
+        - $ref: "#/components/schemas/ToolCallStartEvent"
+        - $ref: "#/components/schemas/ToolCallEndEvent"
+        - $ref: "#/components/schemas/ActivityEvent"
+        - $ref: "#/components/schemas/UiEvent"
+    RunStartedEvent:
+      type: object
+      description: The run began.
+      required:
+        - type
+        - threadId
+        - runId
+      properties:
+        type:
+          type: string
+          enum:
+            - RUN_STARTED
+        threadId:
+          type: string
+        runId:
+          type: string
+    RunFinishedEvent:
+      type: object
+      description: >
+        The run ended: success when the turn is complete, interrupt when it
+        waits on the person's decision about a ticket draft.
+      required:
+        - type
+        - threadId
+        - runId
+        - outcome
+      properties:
+        type:
+          type: string
+          enum:
+            - RUN_FINISHED
+        threadId:
+          type: string
+        runId:
+          type: string
+        outcome:
+          type: string
+          enum:
+            - success
+            - interrupt
+        llmCalls:
+          type: integer
+          description: How many model calls the run made (bounded per question).
+    RunErrorEvent:
+      type: object
+      description: The run failed; the message is safe to show.
+      required:
+        - type
+        - message
+      properties:
+        type:
+          type: string
+          enum:
+            - RUN_ERROR
+        message:
+          type: string
+        code:
+          type: string
+          enum:
+            - draft_expired
+            - model_unavailable
+            - failed
+    StepStartedEvent:
+      type: object
+      description: A named step of the run began.
+      required:
+        - type
+        - stepName
+      properties:
+        type:
+          type: string
+          enum:
+            - STEP_STARTED
+        stepName:
+          type: string
+    StepFinishedEvent:
+      type: object
+      description: A named step of the run ended.
+      required:
+        - type
+        - stepName
+      properties:
+        type:
+          type: string
+          enum:
+            - STEP_FINISHED
+        stepName:
+          type: string
+    TextMessageStartEvent:
+      type: object
+      description: The assistant began a message.
+      required:
+        - type
+        - messageId
+        - role
+      properties:
+        type:
+          type: string
+          enum:
+            - TEXT_MESSAGE_START
+        messageId:
+          type: string
+        role:
+          type: string
+          enum:
+            - assistant
+    TextMessageContentEvent:
+      type: object
+      description: The next piece of the assistant's message.
+      required:
+        - type
+        - messageId
+        - delta
+      properties:
+        type:
+          type: string
+          enum:
+            - TEXT_MESSAGE_CONTENT
+        messageId:
+          type: string
+        delta:
+          type: string
+    TextMessageEndEvent:
+      type: object
+      description: The assistant's message is complete.
+      required:
+        - type
+        - messageId
+      properties:
+        type:
+          type: string
+          enum:
+            - TEXT_MESSAGE_END
+        messageId:
+          type: string
+    ToolCallStartEvent:
+      type: object
+      description: The agent called a tool.
+      required:
+        - type
+        - toolCallId
+        - toolCallName
+      properties:
+        type:
+          type: string
+          enum:
+            - TOOL_CALL_START
+        toolCallId:
+          type: string
+        toolCallName:
+          type: string
+    ToolCallEndEvent:
+      type: object
+      description: The tool call returned.
+      required:
+        - type
+        - toolCallId
+      properties:
+        type:
+          type: string
+          enum:
+            - TOOL_CALL_END
+        toolCallId:
+          type: string
+    ActivityEvent:
+      type: object
+      description: A CUSTOM event reporting a visible step's progress.
+      required:
+        - type
+        - name
+        - value
+      properties:
+        type:
+          type: string
+          enum:
+            - CUSTOM
+        name:
+          type: string
+          enum:
+            - activity
+        value:
+          $ref: "#/components/schemas/Activity"
+    UiEvent:
+      type: object
+      description: A CUSTOM event carrying one interface component to render in the conversation.
+      required:
+        - type
+        - name
+        - value
+      properties:
+        type:
+          type: string
+          enum:
+            - CUSTOM
+        name:
+          type: string
+          enum:
+            - ui
+        value:
+          $ref: "#/components/schemas/UiComponent"
+    Activity:
+      type: object
+      description: One visible step of the run, with counts and timing once it is done.
+      required:
+        - id
+        - kind
+        - label
+        - status
+      properties:
+        id:
+          type: string
+          description: Stable within the run. A later update of the same id replaces the earlier one.
+        kind:
+          type: string
+          enum:
+            - understand
+            - rewrite
+            - search
+            - rerank
+            - grade
+            - refine
+            - answer
+            - tool
+        label:
+          type: string
+          description: What the step does, in plain words.
+        status:
+          type: string
+          enum:
+            - running
+            - done
+            - error
+        detail:
+          type: string
+          nullable: true
+          description: What the step found, in plain words.
+        count:
+          type: integer
+          nullable: true
+          description: How many items the step produced (queries, passages, tickets).
+        durationMs:
+          type: integer
+          nullable: true
+          description: How long the step took.
+        queries:
+          type: array
+          description: The search queries, for rewrite and refine steps.
+          items:
+            type: string
+    UiComponent:
+      description: An interface component the conversation renders.
+      oneOf:
+        - $ref: "#/components/schemas/SourcesUi"
+        - $ref: "#/components/schemas/ChecklistUi"
+        - $ref: "#/components/schemas/TicketDraftUi"
+        - $ref: "#/components/schemas/TicketCreatedUi"
+        - $ref: "#/components/schemas/TicketTableUi"
+        - $ref: "#/components/schemas/ProfileCardUi"
+        - $ref: "#/components/schemas/ServiceStatusUi"
+        - $ref: "#/components/schemas/FollowUpsUi"
+      discriminator:
+        propertyName: component
+        mapping:
+          sources: "#/components/schemas/SourcesUi"
+          checklist: "#/components/schemas/ChecklistUi"
+          ticket_draft: "#/components/schemas/TicketDraftUi"
+          ticket_created: "#/components/schemas/TicketCreatedUi"
+          ticket_table: "#/components/schemas/TicketTableUi"
+          profile_card: "#/components/schemas/ProfileCardUi"
+          service_status: "#/components/schemas/ServiceStatusUi"
+          follow_ups: "#/components/schemas/FollowUpsUi"
+    SourcesUi:
+      type: object
+      description: The passages an answer cites.
+      required:
+        - component
+        - sources
+      properties:
+        component:
+          type: string
+          enum:
+            - sources
+        sources:
+          type: array
+          items:
+            $ref: "#/components/schemas/Source"
+    ChecklistUi:
+      type: object
+      description: >
+        A procedure's steps, taken verbatim from a cited passage's numbered
+        list (never written by the model).
+      required:
+        - component
+        - title
+        - steps
+        - sourceIndex
+      properties:
+        component:
+          type: string
+          enum:
+            - checklist
+        title:
+          type: string
+        steps:
+          type: array
+          items:
+            type: string
+        sourceIndex:
+          type: integer
+          description: The cited source the steps come from.
+    TicketDraftUi:
+      type: object
+      description: A ticket the agent drafted, waiting for the person to confirm or cancel.
+      required:
+        - component
+        - runId
+        - shortDescription
+        - urgency
+        - caller
+        - system
+      properties:
+        component:
+          type: string
+          enum:
+            - ticket_draft
+        runId:
+          type: string
+        shortDescription:
+          type: string
+        description:
+          type: string
+          nullable: true
+        urgency:
+          $ref: "#/components/schemas/Urgency"
+        caller:
+          $ref: "#/components/schemas/Person"
+        system:
+          type: string
+          description: Where the ticket will be created.
+          enum:
+            - table_storage
+            - servicenow
+    TicketCreatedUi:
+      type: object
+      description: A ticket that was created on the person's confirmation.
+      required:
+        - component
+        - ticket
+      properties:
+        component:
+          type: string
+          enum:
+            - ticket_created
+        ticket:
+          $ref: "#/components/schemas/Ticket"
+    TicketTableUi:
+      type: object
+      description: The caller's tickets.
+      required:
+        - component
+        - tickets
+        - scope
+      properties:
+        component:
+          type: string
+          enum:
+            - ticket_table
+        tickets:
+          type: array
+          items:
+            $ref: "#/components/schemas/Ticket"
+        scope:
+          type: string
+          enum:
+            - caller
+            - guest_session
+    ProfileCardUi:
+      type: object
+      description: The caller's directory profile.
+      required:
+        - component
+        - profile
+        - origin
+      properties:
+        component:
+          type: string
+          enum:
+            - profile_card
+        profile:
+          $ref: "#/components/schemas/UserProfile"
+        origin:
+          type: string
+          description: >
+            directory when read from Microsoft Graph on the caller's behalf,
+            guest for the static guest profile, development for the local
+            stand-in.
+          enum:
+            - directory
+            - guest
+            - development
+    ServiceHealth:
+      type: object
+      description: One service's health.
+      required:
+        - service
+        - status
+        - summary
+      properties:
+        service:
+          type: string
+        status:
+          type: string
+          enum:
+            - operational
+            - degraded
+            - outage
+        summary:
+          type: string
+    ServiceStatusUi:
+      type: object
+      description: >
+        Service health for the services the question names. Always demo data
+        in this deployment: the UI labels it so.
+      required:
+        - component
+        - services
+        - demoData
+      properties:
+        component:
+          type: string
+          enum:
+            - service_status
+        services:
+          type: array
+          items:
+            $ref: "#/components/schemas/ServiceHealth"
+        demoData:
+          type: boolean
+    FollowUpsUi:
+      type: object
+      description: Suggested next questions.
+      required:
+        - component
+        - suggestions
+      properties:
+        component:
+          type: string
+          enum:
+            - follow_ups
+        suggestions:
+          type: array
+          maxItems: 3
+          items:
+            type: string

@@ -21,11 +21,5 @@ indent_size = 2
 indent_size = unset
 trim_trailing_whitespace = false
 
-[*.{csproj,props,targets,slnx}]
-indent_size = 2
-
-[services/api/ItSupport.Api/Generated/*.g.cs]
-insert_final_newline = unset
-
 [Makefile]
 indent_style = tab

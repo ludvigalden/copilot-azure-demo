@@ -2,11 +2,11 @@
   "swagger": "2.0",
   "info": {
     "title": "IT Support API",
-    "description": "The action/integration API for the IT support demo: retrieval-augmented answers over the knowledge base, profile lookup for the signed-in caller, and IT ticket creation. The TypeScript client, the C# server structure and the Power Platform custom connector all derive from this document.\n",
+    "description": "The action/integration API for the IT support demo: retrieval-augmented answers over the knowledge base, profile lookup for the signed-in caller, IT ticket creation and lookup, and the streamed agent conversation. The TypeScript client, the Python server models and the Power Platform custom connector all derive from this document.\n",
     "contact": {
       "name": "Ludvig Aldén"
     },
-    "version": "0.1.0"
+    "version": "0.2.0"
   },
   "basePath": "/api",
   "paths": {
@@ -109,12 +109,42 @@
       }
     },
     "/tickets": {
+      "get": {
+        "tags": [
+          "it-support"
+        ],
+        "summary": "List my tickets",
+        "description": "Lists the caller's tickets, newest first. A signed-in caller sees the tickets recorded under their own identity. An anonymous caller sees only the guest tickets opened under the guest session named by the X-Guest-Session header, and none without it. Requests are rate limited per client address; beyond the limit the endpoint answers 429.\n",
+        "operationId": "ListMyTickets",
+        "produces": [
+          "application/json"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/parameters/GuestSession"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The caller's tickets.",
+            "schema": {
+              "$ref": "#/definitions/TicketList"
+            }
+          },
+          "401": {
+            "description": "Presented credentials failed authentication."
+          },
+          "429": {
+            "description": "Too many requests from this client address."
+          }
+        }
+      },
       "post": {
         "tags": [
           "it-support"
         ],
         "summary": "Create support ticket",
-        "description": "Creates an IT ticket and returns it with its number. The caller is taken from the access token when one is presented and recorded as a guest otherwise — never from the request body. Requests are rate limited per client address; beyond the limit the endpoint answers 429.\n",
+        "description": "Creates an IT ticket and returns it with its number. The caller is taken from the access token when one is presented and recorded as a guest otherwise — never from the request body. A guest ticket is tagged with the guest session from the X-Guest-Session header, which only scopes which guest tickets the same session can list later. Requests are rate limited per client address; beyond the limit the endpoint answers 429.\n",
         "operationId": "CreateTicket",
         "consumes": [
           "application/json"
@@ -123,6 +153,9 @@
           "application/json"
         ],
         "parameters": [
+          {
+            "$ref": "#/parameters/GuestSession"
+          },
           {
             "in": "body",
             "name": "body",
@@ -144,6 +177,50 @@
           },
           "401": {
             "description": "Presented credentials failed authentication."
+          },
+          "429": {
+            "description": "Too many requests from this client address."
+          }
+        }
+      }
+    },
+    "/tickets/{number}": {
+      "get": {
+        "tags": [
+          "it-support"
+        ],
+        "summary": "Get one of my tickets",
+        "description": "Returns one of the caller's tickets by number. A ticket that exists but belongs to someone else answers 404, the same as one that does not exist, so numbers cannot be probed.\n",
+        "operationId": "GetTicket",
+        "produces": [
+          "application/json"
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "number",
+            "description": "The ticket number, on the form IT-yyyyMMdd-XXXX.",
+            "required": true,
+            "type": "string",
+            "maxLength": 32,
+            "x-ms-summary": "Ticket number"
+          },
+          {
+            "$ref": "#/parameters/GuestSession"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The ticket.",
+            "schema": {
+              "$ref": "#/definitions/Ticket"
+            }
+          },
+          "401": {
+            "description": "Presented credentials failed authentication."
+          },
+          "404": {
+            "description": "No ticket of the caller's carries this number."
           },
           "429": {
             "description": "Too many requests from this client address."
@@ -338,6 +415,13 @@
           "items": {
             "$ref": "#/definitions/RetrievedChunk"
           }
+        },
+        "sources": {
+          "type": "array",
+          "description": "The passages the answer cites, numbered as the answer text cites them ([1], [2], ...).\n",
+          "items": {
+            "$ref": "#/definitions/Source"
+          }
         }
       }
     },
@@ -351,14 +435,19 @@
         "shortDescription": {
           "type": "string",
           "description": "A one-line summary of the problem.",
+          "minLength": 1,
           "maxLength": 160,
           "x-ms-summary": "Short description"
         },
         "description": {
           "type": "string",
           "description": "A longer description of the problem.",
+          "maxLength": 4000,
           "x-nullable": true,
           "x-ms-summary": "Description"
+        },
+        "urgency": {
+          "$ref": "#/definitions/Urgency"
         }
       }
     },
@@ -369,7 +458,9 @@
         "number",
         "shortDescription",
         "caller",
-        "createdAt"
+        "createdAt",
+        "status",
+        "urgency"
       ],
       "properties": {
         "number": {
@@ -392,8 +483,118 @@
           "type": "string",
           "description": "When the ticket was created.",
           "format": "date-time"
+        },
+        "description": {
+          "type": "string",
+          "description": "The ticket's longer description, when one was given.",
+          "x-nullable": true
+        },
+        "status": {
+          "$ref": "#/definitions/TicketStatus"
+        },
+        "urgency": {
+          "$ref": "#/definitions/Urgency"
         }
       }
+    },
+    "Urgency": {
+      "type": "string",
+      "description": "How urgent the caller says the problem is; normal when not given.",
+      "enum": [
+        "low",
+        "normal",
+        "high"
+      ]
+    },
+    "TicketStatus": {
+      "type": "string",
+      "description": "Where the ticket stands in the ticketing system.",
+      "enum": [
+        "new",
+        "in_progress",
+        "on_hold",
+        "resolved",
+        "closed"
+      ]
+    },
+    "TicketList": {
+      "type": "object",
+      "description": "The caller's tickets, newest first.",
+      "required": [
+        "tickets",
+        "scope"
+      ],
+      "properties": {
+        "tickets": {
+          "type": "array",
+          "description": "The tickets.",
+          "items": {
+            "$ref": "#/definitions/Ticket"
+          }
+        },
+        "scope": {
+          "type": "string",
+          "description": "caller when the list is the signed-in caller's own tickets; guest_session when it is the guest tickets of one guest session.\n",
+          "enum": [
+            "caller",
+            "guest_session"
+          ]
+        }
+      }
+    },
+    "Source": {
+      "type": "object",
+      "description": "One cited knowledge-base passage.",
+      "required": [
+        "index",
+        "id",
+        "title",
+        "section",
+        "url",
+        "passage"
+      ],
+      "properties": {
+        "index": {
+          "type": "integer",
+          "description": "The number the answer cites the passage by.",
+          "minimum": 1
+        },
+        "id": {
+          "type": "string",
+          "description": "The passage's index document id (article slug and section number)."
+        },
+        "title": {
+          "type": "string",
+          "description": "The article's title."
+        },
+        "section": {
+          "type": "string",
+          "description": "The heading of the section the passage is."
+        },
+        "url": {
+          "type": "string",
+          "description": "A link to the section in the article."
+        },
+        "passage": {
+          "type": "string",
+          "description": "The passage text."
+        },
+        "score": {
+          "type": "number",
+          "description": "The reranker's relevance score, when the ranker gives one.",
+          "x-nullable": true
+        }
+      }
+    }
+  },
+  "parameters": {
+    "GuestSession": {
+      "in": "header",
+      "name": "X-Guest-Session",
+      "description": "An opaque guest-session identifier the client generates and keeps. It scopes which guest tickets an anonymous caller can list; it never names the caller on a ticket and is ignored for signed-in callers.\n",
+      "type": "string",
+      "maxLength": 64,
+      "x-ms-summary": "Guest session"
     }
   },
   "securityDefinitions": {
