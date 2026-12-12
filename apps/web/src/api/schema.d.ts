@@ -71,13 +71,57 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * List my tickets
+         * @description Lists the caller's tickets, newest first. A signed-in caller sees the tickets recorded under their own identity. An anonymous caller sees only the guest tickets opened under the guest session named by the X-Guest-Session header, and none without it. Requests are rate limited per client address; beyond the limit the endpoint answers 429.
+         */
+        get: operations["ListMyTickets"];
         put?: never;
         /**
          * Create support ticket
-         * @description Creates an IT ticket and returns it with its number. The caller is taken from the access token when one is presented and recorded as a guest otherwise — never from the request body. Requests are rate limited per client address; beyond the limit the endpoint answers 429.
+         * @description Creates an IT ticket and returns it with its number. The caller is taken from the access token when one is presented and recorded as a guest otherwise — never from the request body. A guest ticket is tagged with the guest session from the X-Guest-Session header, which only scopes which guest tickets the same session can list later. Requests are rate limited per client address; beyond the limit the endpoint answers 429.
          */
         post: operations["CreateTicket"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/tickets/{number}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get one of my tickets
+         * @description Returns one of the caller's tickets by number. A ticket that exists but belongs to someone else answers 404, the same as one that does not exist, so numbers cannot be probed.
+         */
+        get: operations["GetTicket"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/chat": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Converse with the assistant
+         * @description Runs one turn of the agent conversation and streams it as server-sent events. Each event is one JSON object whose type follows the AG-UI event vocabulary: the run lifecycle, the visible steps (rewrite, search, rerank, grade, answer, tool calls), the answer text as it is generated, and typed interface components (sources, checklists, ticket drafts, tickets, profile, follow-ups) carried in CUSTOM events. A turn that drafts a ticket ends with the outcome interrupt; the client resumes it with the person's decision, and nothing is created before that decision. Anonymous callers are served as guests. Requests are rate limited per client address; beyond the limit the endpoint answers 429.
+         */
+        post: operations["Chat"];
         delete?: never;
         options?: never;
         head?: never;
@@ -161,6 +205,8 @@ export interface components {
             citations: components["schemas"]["Citation"][];
             /** @description The retrieved chunks, for evaluation. */
             chunks: components["schemas"]["RetrievedChunk"][];
+            /** @description The passages the answer cites, numbered as the answer text cites them ([1], [2], ...). */
+            sources?: components["schemas"]["Source"][];
         };
         /** @description A request to create an IT ticket. */
         CreateTicketRequest: {
@@ -168,6 +214,7 @@ export interface components {
             shortDescription: string;
             /** @description A longer description of the problem. */
             description?: string | null;
+            urgency?: components["schemas"]["Urgency"];
         };
         /** @description A created IT ticket. */
         Ticket: {
@@ -183,10 +230,299 @@ export interface components {
              * @description When the ticket was created.
              */
             createdAt: string;
+            /** @description The ticket's longer description, when one was given. */
+            description?: string | null;
+            status: components["schemas"]["TicketStatus"];
+            urgency: components["schemas"]["Urgency"];
+        };
+        /**
+         * @description How urgent the caller says the problem is; normal when not given.
+         * @enum {string}
+         */
+        Urgency: "low" | "normal" | "high";
+        /**
+         * @description Where the ticket stands in the ticketing system.
+         * @enum {string}
+         */
+        TicketStatus: "new" | "in_progress" | "on_hold" | "resolved" | "closed";
+        /** @description The caller's tickets, newest first. */
+        TicketList: {
+            /** @description The tickets. */
+            tickets: components["schemas"]["Ticket"][];
+            /**
+             * @description caller when the list is the signed-in caller's own tickets; guest_session when it is the guest tickets of one guest session.
+             * @enum {string}
+             */
+            scope: "caller" | "guest_session";
+        };
+        /** @description One cited knowledge-base passage. */
+        Source: {
+            /** @description The number the answer cites the passage by. */
+            index: number;
+            /** @description The passage's index document id (article slug and section number). */
+            id: string;
+            /** @description The article's title. */
+            title: string;
+            /** @description The heading of the section the passage is. */
+            section: string;
+            /** @description A link to the section in the article. */
+            url: string;
+            /** @description The passage text. */
+            passage: string;
+            /** @description The reranker's relevance score, when the ranker gives one. */
+            score?: number | null;
+        };
+        /** @description One earlier turn of the conversation, as context. */
+        ChatTurn: {
+            /**
+             * @description Who spoke.
+             * @enum {string}
+             */
+            role: "user" | "assistant";
+            /** @description What was said. */
+            text: string;
+        };
+        /** @description The person's decision on a drafted ticket. */
+        TicketDecision: {
+            /** @description The run that drafted the ticket and waits for the decision. */
+            runId: string;
+            /**
+             * @description confirm creates the ticket as edited; cancel discards the draft.
+             * @enum {string}
+             */
+            action: "confirm" | "cancel";
+            /** @description The summary as the person confirmed it. */
+            shortDescription?: string;
+            /** @description The description as the person confirmed it. */
+            description?: string | null;
+            urgency?: components["schemas"]["Urgency"];
+        };
+        /** @description One turn: either a new message, or the decision that resumes a run waiting on a ticket draft. */
+        ChatRequest: {
+            /** @description The client's conversation id, echoed in the run events. */
+            threadId?: string;
+            /** @description The person's message. */
+            message?: string;
+            /** @description The most recent earlier turns, oldest first. */
+            history?: components["schemas"]["ChatTurn"][];
+            resume?: components["schemas"]["TicketDecision"];
+        };
+        /** @description One server-sent event of a chat turn. */
+        ChatEvent: components["schemas"]["RunStartedEvent"] | components["schemas"]["RunFinishedEvent"] | components["schemas"]["RunErrorEvent"] | components["schemas"]["StepStartedEvent"] | components["schemas"]["StepFinishedEvent"] | components["schemas"]["TextMessageStartEvent"] | components["schemas"]["TextMessageContentEvent"] | components["schemas"]["TextMessageEndEvent"] | components["schemas"]["ToolCallStartEvent"] | components["schemas"]["ToolCallEndEvent"] | components["schemas"]["ActivityEvent"] | components["schemas"]["UiEvent"];
+        /** @description The run began. */
+        RunStartedEvent: {
+            /** @enum {string} */
+            type: "RUN_STARTED";
+            threadId: string;
+            runId: string;
+        };
+        /** @description The run ended: success when the turn is complete, interrupt when it waits on the person's decision about a ticket draft. */
+        RunFinishedEvent: {
+            /** @enum {string} */
+            type: "RUN_FINISHED";
+            threadId: string;
+            runId: string;
+            /** @enum {string} */
+            outcome: "success" | "interrupt";
+            /** @description How many model calls the run made (bounded per question). */
+            llmCalls?: number;
+        };
+        /** @description The run failed; the message is safe to show. */
+        RunErrorEvent: {
+            /** @enum {string} */
+            type: "RUN_ERROR";
+            message: string;
+            /** @enum {string} */
+            code?: "draft_expired" | "model_unavailable" | "failed";
+        };
+        /** @description A named step of the run began. */
+        StepStartedEvent: {
+            /** @enum {string} */
+            type: "STEP_STARTED";
+            stepName: string;
+        };
+        /** @description A named step of the run ended. */
+        StepFinishedEvent: {
+            /** @enum {string} */
+            type: "STEP_FINISHED";
+            stepName: string;
+        };
+        /** @description The assistant began a message. */
+        TextMessageStartEvent: {
+            /** @enum {string} */
+            type: "TEXT_MESSAGE_START";
+            messageId: string;
+            /** @enum {string} */
+            role: "assistant";
+        };
+        /** @description The next piece of the assistant's message. */
+        TextMessageContentEvent: {
+            /** @enum {string} */
+            type: "TEXT_MESSAGE_CONTENT";
+            messageId: string;
+            delta: string;
+        };
+        /** @description The assistant's message is complete. */
+        TextMessageEndEvent: {
+            /** @enum {string} */
+            type: "TEXT_MESSAGE_END";
+            messageId: string;
+        };
+        /** @description The agent called a tool. */
+        ToolCallStartEvent: {
+            /** @enum {string} */
+            type: "TOOL_CALL_START";
+            toolCallId: string;
+            toolCallName: string;
+        };
+        /** @description The tool call returned. */
+        ToolCallEndEvent: {
+            /** @enum {string} */
+            type: "TOOL_CALL_END";
+            toolCallId: string;
+        };
+        /** @description A CUSTOM event reporting a visible step's progress. */
+        ActivityEvent: {
+            /** @enum {string} */
+            type: "CUSTOM";
+            /** @enum {string} */
+            name: "activity";
+            value: components["schemas"]["Activity"];
+        };
+        /** @description A CUSTOM event carrying one interface component to render in the conversation. */
+        UiEvent: {
+            /** @enum {string} */
+            type: "CUSTOM";
+            /** @enum {string} */
+            name: "ui";
+            value: components["schemas"]["UiComponent"];
+        };
+        /** @description One visible step of the run, with counts and timing once it is done. */
+        Activity: {
+            /** @description Stable within the run. A later update of the same id replaces the earlier one. */
+            id: string;
+            /** @enum {string} */
+            kind: "understand" | "rewrite" | "search" | "rerank" | "grade" | "refine" | "answer" | "tool";
+            /** @description What the step does, in plain words. */
+            label: string;
+            /** @enum {string} */
+            status: "running" | "done" | "error";
+            /** @description What the step found, in plain words. */
+            detail?: string | null;
+            /** @description How many items the step produced (queries, passages, tickets). */
+            count?: number | null;
+            /** @description How long the step took. */
+            durationMs?: number | null;
+            /** @description The search queries, for rewrite and refine steps. */
+            queries?: string[];
+        };
+        /** @description An interface component the conversation renders. */
+        UiComponent: components["schemas"]["SourcesUi"] | components["schemas"]["ChecklistUi"] | components["schemas"]["TicketDraftUi"] | components["schemas"]["TicketCreatedUi"] | components["schemas"]["TicketTableUi"] | components["schemas"]["ProfileCardUi"] | components["schemas"]["ServiceStatusUi"] | components["schemas"]["FollowUpsUi"];
+        /** @description The passages an answer cites. */
+        SourcesUi: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            component: "sources";
+            sources: components["schemas"]["Source"][];
+        };
+        /** @description A procedure's steps, taken verbatim from a cited passage's numbered list (never written by the model). */
+        ChecklistUi: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            component: "checklist";
+            title: string;
+            steps: string[];
+            /** @description The cited source the steps come from. */
+            sourceIndex: number;
+        };
+        /** @description A ticket the agent drafted, waiting for the person to confirm or cancel. */
+        TicketDraftUi: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            component: "ticket_draft";
+            runId: string;
+            shortDescription: string;
+            description?: string | null;
+            urgency: components["schemas"]["Urgency"];
+            caller: components["schemas"]["Person"];
+            /**
+             * @description Where the ticket will be created.
+             * @enum {string}
+             */
+            system: "table_storage" | "servicenow";
+        };
+        /** @description A ticket that was created on the person's confirmation. */
+        TicketCreatedUi: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            component: "ticket_created";
+            ticket: components["schemas"]["Ticket"];
+        };
+        /** @description The caller's tickets. */
+        TicketTableUi: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            component: "ticket_table";
+            tickets: components["schemas"]["Ticket"][];
+            /** @enum {string} */
+            scope: "caller" | "guest_session";
+        };
+        /** @description The caller's directory profile. */
+        ProfileCardUi: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            component: "profile_card";
+            profile: components["schemas"]["UserProfile"];
+            /**
+             * @description directory when read from Microsoft Graph on the caller's behalf, guest for the static guest profile, development for the local stand-in.
+             * @enum {string}
+             */
+            origin: "directory" | "guest" | "development";
+        };
+        /** @description One service's health. */
+        ServiceHealth: {
+            service: string;
+            /** @enum {string} */
+            status: "operational" | "degraded" | "outage";
+            summary: string;
+        };
+        /** @description Service health for the services the question names. Always demo data in this deployment: the UI labels it so. */
+        ServiceStatusUi: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            component: "service_status";
+            services: components["schemas"]["ServiceHealth"][];
+            demoData: boolean;
+        };
+        /** @description Suggested next questions. */
+        FollowUpsUi: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            component: "follow_ups";
+            suggestions: string[];
         };
     };
     responses: never;
-    parameters: never;
+    parameters: {
+        /** @description An opaque guest-session identifier the client generates and keeps. It scopes which guest tickets an anonymous caller can list; it never names the caller on a ticket and is ignored for signed-in callers. */
+        GuestSession: string;
+    };
     requestBodies: never;
     headers: never;
     pathItems: never;
@@ -301,10 +637,50 @@ export interface operations {
             };
         };
     };
+    ListMyTickets: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description An opaque guest-session identifier the client generates and keeps. It scopes which guest tickets an anonymous caller can list; it never names the caller on a ticket and is ignored for signed-in callers. */
+                "X-Guest-Session"?: components["parameters"]["GuestSession"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The caller's tickets. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TicketList"];
+                };
+            };
+            /** @description Presented credentials failed authentication. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Too many requests from this client address. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     CreateTicket: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description An opaque guest-session identifier the client generates and keeps. It scopes which guest tickets an anonymous caller can list; it never names the caller on a ticket and is ignored for signed-in callers. */
+                "X-Guest-Session"?: components["parameters"]["GuestSession"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -321,6 +697,101 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Ticket"];
+                };
+            };
+            /** @description The request body was malformed. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Presented credentials failed authentication. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Too many requests from this client address. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    GetTicket: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description An opaque guest-session identifier the client generates and keeps. It scopes which guest tickets an anonymous caller can list; it never names the caller on a ticket and is ignored for signed-in callers. */
+                "X-Guest-Session"?: components["parameters"]["GuestSession"];
+            };
+            path: {
+                /** @description The ticket number, on the form IT-yyyyMMdd-XXXX. */
+                number: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The ticket. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Ticket"];
+                };
+            };
+            /** @description Presented credentials failed authentication. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No ticket of the caller's carries this number. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Too many requests from this client address. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    Chat: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description An opaque guest-session identifier the client generates and keeps. It scopes which guest tickets an anonymous caller can list; it never names the caller on a ticket and is ignored for signed-in callers. */
+                "X-Guest-Session"?: components["parameters"]["GuestSession"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChatRequest"];
+            };
+        };
+        responses: {
+            /** @description The turn, as a stream of server-sent events. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": components["schemas"]["ChatEvent"];
                 };
             };
             /** @description The request body was malformed. */

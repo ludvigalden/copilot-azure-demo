@@ -102,19 +102,19 @@ function themedRoot(): HTMLElement {
   // The release gate checks rendered fonts in a real browser.
   const providerStyle = getComputedStyle(provider)
   expect(providerStyle.getPropertyValue("--fontFamilyBase").trim().replace(/,\s*/g, ",")).toBe(
-    'system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif',
+    '"IBM Plex Sans Variable","IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif',
   )
   expect(providerStyle.getPropertyValue("--borderRadiusMedium").trim()).toBe("6px")
   expect(providerStyle.getPropertyValue("--borderRadiusXLarge").trim()).toBe("12px")
-  expect(providerStyle.getPropertyValue("--colorNeutralBackground2").trim()).toBe("#f3f6fa")
-  expect(providerStyle.getPropertyValue("--colorBrandBackground").trim()).toBe("#0f6cbd")
+  expect(providerStyle.getPropertyValue("--colorNeutralBackground2").trim()).toBe("#eeece7")
+  expect(providerStyle.getPropertyValue("--colorBrandBackground").trim()).toBe("#0d6e67")
   const ask = [...provider.querySelectorAll("button")].find(
-    (button) => (button.textContent ?? "").trim() === "Ask",
+    (button) => button.getAttribute("aria-label") === "Ask",
   )
   if (ask) {
     const askStyle = getComputedStyle(ask)
     expect(askStyle.getPropertyValue("--fontFamilyBase").trim()).not.toBe("")
-    expect(askStyle.getPropertyValue("--colorBrandBackground").trim()).toBe("#0f6cbd")
+    expect(askStyle.getPropertyValue("--colorBrandBackground").trim()).toBe("#0d6e67")
   }
   return provider
 }

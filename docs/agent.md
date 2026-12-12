@@ -15,16 +15,19 @@ its setup checklist.
 
 ## What the agent can do
 
-Routing is plain C# pattern dispatch — no generative orchestration —
-so every branch is unit-testable and reads top to bottom in
-`services/api/ItSupport.Api/Bot/`:
+Routing is plain pattern dispatch — no generative orchestration — so
+every branch is unit-testable and reads top to bottom in
+`services/api/src/itsupport/bot.py`, hosted on the Microsoft 365
+Agents SDK for Python in the same FastAPI application as the API:
 
-- **Answer a how-to question.** The question goes through the same
-  answer provider the web app uses, so the reply carries the same
-  citation list; the agent renders it as a `Sources:` block of
-  numbered references.
-- **Escalate into a ticket.** A message starting with `escalate:`
-  creates a ticket through the normal ticket service — Table Storage
+- **Answer a how-to question.** The question runs the same knowledge
+  path of the agent graph the web chat uses (ADR 0008): rewritten
+  queries, hybrid search, grading and at most one refinement. The
+  reply carries the same citations; the agent renders them as a
+  `Sources:` block of numbered references with section links. The bot
+  does not stream: the channel receives the finished answer.
+- **Escalate into a ticket.** A message starting with `escalate:` (or
+  another ticket phrase, such as "open a ticket") creates a ticket through the normal ticket service — Table Storage
   by default, ServiceNow when credentials are configured — and
   replies with an Adaptive Card carrying the `IT-<date>-<suffix>`
   number the caller references afterwards. The ticket records the
@@ -35,7 +38,14 @@ so every branch is unit-testable and reads top to bottom in
 - **Look up a profile.** Directory lookup needs a verified user
   token, and a verified delegated sign-on flow is not wired for the
   bot; the sender a channel asserts is not one. Until such a flow is
-  wired, the intent says so and points at the web app instead.
+  wired, the intent says so and points at the web app instead. Only a
+  Development run, where the stand-in directory answers, shows a
+  profile.
+
+The web chat asks the person to confirm a ticket draft before it
+creates anything; the bot keeps its direct `escalate:` behavior, since
+the message itself is the explicit request and the caller is always
+the guest.
 
 Around the three intents sit the small system behaviors: a greeting
 when the bot joins a conversation, an explicit reset, a fallback that
@@ -59,20 +69,21 @@ it.
 
 Two deliberate postures in the request path, stated as they stand:
 
-- **AllowedCallers is unset.** Verified against the pinned
-  Microsoft.Agents 1.8.77 sample: an unset caller list accepts any
-  caller for tokens that are not Bot Framework protocol tokens, and
-  such a token must still carry an audience of the bot's client ID
-  (a GUID, enforced at startup). How a caller would acquire such a
+- **No allowed-callers list.** The Python SDK's JWT middleware
+  (`microsoft-agents-hosting-fastapi` 1.10) validates a Bot Framework
+  or Entra token whose audience is the bot's client ID (a GUID, the
+  managed identity's) and keeps no caller list of its own, so any
+  caller holding such a token is accepted. In production a request
+  without a token gets 401; only Development accepts unsigned posts. How a caller would acquire such a
   token depends on the scopes the bot's app registration exposes and
   is not verified live. Populating the caller list is optional
   hardening and a user decision; the `*` wildcard is never set, and
   the Azure Bot Service-only mode is wrong for this architecture.
-- **Forwarded headers trust one hop.** `ForwardLimit` is 1 and the
-  known-proxy lists are cleared, so the app consumes only the
-  rightmost `X-Forwarded-For` entry, the one the Container Apps
-  ingress appends, and a client-supplied entry cannot choose the
-  address the rate limiter partitions on. The residual: an
+- **Forwarded headers trust one hop.** The rate limiter reads only
+  the rightmost `X-Forwarded-For` entry, the one the Container Apps
+  ingress appends, and uvicorn's proxy-header handling is off, so a
+  client-supplied entry cannot choose the address the limiter
+  partitions on. The residual: an
   in-environment peer with direct reach to the container port would
   be trusted as the ingress. No live multi-IP proof of this posture
   exists.

@@ -32,13 +32,13 @@ RESULTS_DIR = Path(__file__).parent / "results"
 
 # The judge deployment runs at capacity 1 and rate-limits per minute, so
 # retries back off well past one renewal period before giving up.
-ANSWER_ATTEMPTS_PER_QUESTION = 4
+ANSWER_ATTEMPTS_PER_QUESTION = gate.ANSWER_ATTEMPTS_PER_QUESTION
 ANSWER_RETRY_BACKOFF_SECONDS = 5.0
 ANSWER_TIMEOUT_SECONDS = 120.0
-JUDGE_ATTEMPTS_PER_QUESTION = 6
+JUDGE_ATTEMPTS_PER_QUESTION = gate.JUDGE_ATTEMPTS_PER_QUESTION
 JUDGE_RETRY_BACKOFF_SECONDS = 20.0
 JUDGE_TIMEOUT_SECONDS = 60.0
-JUDGE_MAX_OUTPUT_TOKENS = 300
+JUDGE_MAX_OUTPUT_TOKENS = gate.JUDGE_MAX_OUTPUT_TOKENS
 JUDGE_TEMPERATURE = 0
 QUESTION_PACING_SECONDS = 2.0
 
@@ -110,9 +110,9 @@ class Budget:
     judge_calls: int = 0
     judge_prompt_tokens: int = 0
     judge_completion_tokens: int = 0
-    total_attempt_cap: int = 150
-    judge_token_cap: int = 150_000
-    answer_output_token_cap: int = 15_360
+    total_attempt_cap: int = gate.TOTAL_ATTEMPT_CAP
+    judge_token_cap: int = gate.JUDGE_TOKEN_CAP
+    answer_output_token_cap: int = gate.ANSWER_OUTPUT_TOKEN_CAP
     reserved_judge_tokens: int = 0
     reserved_answer_output_tokens: int = 0
     deadline: float | None = None
@@ -223,10 +223,9 @@ class RunConfig:
     candidate: dict[str, Any] | None = None
     run_id: str = ""
     started_at: str = ""
-    # 2280 = the 2400s release DEADLINE minus its 120s reserve (see the
-    # sizing comment in release.py); the default sizes a local golden run
-    # like a release run.
-    max_duration_seconds: int = 2280
+    # The release deadline minus its reserve (see gate.py); the default
+    # sizes a local golden run like a release run.
+    max_duration_seconds: int = gate.MAX_DURATION_SECONDS
     expires_after_seconds: int = gate.FRESHNESS_TTL_SECONDS
 
 

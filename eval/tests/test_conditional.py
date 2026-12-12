@@ -26,6 +26,7 @@ import authority_state as authority
 import dependency_baseline as b
 import external_state
 import freshness
+import gate
 import promote
 import release
 
@@ -705,7 +706,7 @@ def test_workflow_single_policy_and_capture_owner():
         assert name not in jobs
     conditional = jobs[approval_proof.PRODUCTION_JOB]
     assert conditional["environment"] == "demo"
-    assert conditional["timeout-minutes"] == 45
+    assert conditional["timeout-minutes"] == 65
     assert conditional["concurrency"] == {
         "group": "deploy-demo",
         "cancel-in-progress": False,
@@ -1300,7 +1301,7 @@ def test_full_cli_prospective_real_adapters(prospective_route, monkeypatch, expi
         )
         == 10
     )
-    assert len(calls) == (31 if expired else 0)
+    assert len(calls) == (2 * gate.GOLDEN_QUESTIONS + 1 if expired else 0)
     assert sum(c[:3] == ["az", "rest", "--method"] for c in h["commands"]) == int(
         expired
     )

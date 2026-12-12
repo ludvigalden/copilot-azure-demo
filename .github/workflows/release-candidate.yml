@@ -61,9 +61,7 @@ jobs:
           while IFS= read -r path; do
             [ -z "$path" ] && continue
             case "$path" in
-              services/api/*|apps/web/*|contracts/*|Dockerfile|.dockerignore|Directory.Packages.props)
-                app_changed=true ;;
-              dotnet-tools.json|ItSupport.slnx)
+              services/api/*|apps/web/*|contracts/*|Dockerfile|.dockerignore)
                 app_changed=true ;;
               eval/*)
                 evaluation_changed=true ;;
@@ -164,9 +162,9 @@ jobs:
       needs.validate.result == 'success' && needs.app-release.result == 'success' &&
       needs.changes.outputs.app == 'true'
     runs-on: ubuntu-latest
-    # 2400s evaluation deadline (40 min) plus checkout, uv sync, az login
+    # 3600s evaluation deadline (60 min) plus checkout, uv sync, az login
     # and post-run artifact upload.
-    timeout-minutes: 45
+    timeout-minutes: 65
     environment: staging
     permissions:
       contents: read
@@ -268,7 +266,7 @@ jobs:
       actions: read
       id-token: write
     environment: staging
-    timeout-minutes: 45
+    timeout-minutes: 65
     outputs:
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
       artifact_digest: ${{ steps.upload.outputs.artifact-digest }}
@@ -381,7 +379,7 @@ jobs:
       github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && !github.event.act &&
       needs.release-summary.result == 'success' && needs.approval-capture.result == 'success'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 65
     environment: demo
     permissions:
       contents: read

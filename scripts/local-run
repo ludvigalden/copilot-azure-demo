@@ -42,6 +42,7 @@ case "${1:-}" in
         npm run lint --prefix apps/web "$@" || rc=$?
         uv run --directory eval ruff format --check . || rc=$?
         uv run --directory services/ingest ruff format --check . || rc=$?
+        uv run --directory services/api ruff format --check . || rc=$?
         echo "local-run: lint exited with status $rc"
         exit "$rc"
         ;;

@@ -27,12 +27,13 @@ type ProbeState = {
 // The computed theme a release must show. Exported so the hermetic unit
 // test exercises the same acceptance values the browser gate applies.
 export const EXPECTED_THEME = {
-  fontFamilyBase: 'system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif',
-  brandBackground: "#0f6cbd",
+  fontFamilyBase:
+    '"IBM Plex Sans Variable","IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif',
+  brandBackground: "#0d6e67",
   controlRadius: "6px",
   surfaceRadius: "12px",
-  neutralBackground: "rgb(243, 246, 250)",
-  neutralForeground: "#202c3a",
+  neutralBackground: "rgb(238, 236, 231)",
+  neutralForeground: "#1c1d1f",
 } as const
 
 // Pure acceptance predicate for the theme gate: "" when the probed state
@@ -51,7 +52,7 @@ export function themeRejection(state: Partial<ProbeState> | undefined): string {
   if (
     normalized(state.tokenFontFamilyBase) !== EXPECTED_THEME.fontFamilyBase ||
     normalized(state.providerFontFamilyBase) !== EXPECTED_THEME.fontFamilyBase ||
-    !/^system-ui(?:,|$)/.test(state.fontFamily ?? "") ||
+    !/^"IBM Plex Sans Variable"(?:,|$)/.test(normalized(state.fontFamily)) ||
     state.tokenBrandBackground !== EXPECTED_THEME.brandBackground ||
     state.providerBrandBackground !== EXPECTED_THEME.brandBackground ||
     state.controlRadius !== EXPECTED_THEME.controlRadius ||
@@ -153,20 +154,22 @@ async function evaluate(socket: WebSocket, expression: string): Promise<Evaluate
 
 // Pending is held at the network boundary via CDP request-stage interception;
 // the app's captured fetch instance is not replaceable after bootstrap.
+// Every Spinner on the page counts: the composer's and any a turn shows
+// (a running step, a draft being sent) must all honour reduced motion.
 const PENDING_PROBE = `(() => new Promise((resolve, reject) => {
   const deadline = Date.now() + 5000
   const tick = () => {
-    const root = document.querySelector(".fui-Spinner")
-    if (root) {
+    const roots = [...document.querySelectorAll(".fui-Spinner")]
+    if (roots.length) {
       setTimeout(() => resolve({
         reduced: matchMedia("(prefers-reduced-motion: reduce)").matches,
-        status: document.querySelector('[role="status"]').textContent,
-        hidden: root.getAttribute("aria-hidden"),
-        slots: [...root.querySelectorAll("span")].flatMap((slot) => [null, "::before", "::after"].map((pseudo) => {
+        status: document.querySelector('form [role="status"]').textContent,
+        hidden: roots.every((root) => root.getAttribute("aria-hidden") === "true") ? "true" : "false",
+        slots: roots.flatMap((root) => [...root.querySelectorAll("span")]).flatMap((slot) => [null, "::before", "::after"].map((pseudo) => {
           const style = getComputedStyle(slot, pseudo)
           return { pseudo, name: style.animationName, duration: style.animationDuration, iterations: style.animationIterationCount, transition: style.transitionDuration }
         })),
-        animations: root.getAnimations({ subtree: true }).map((animation) => {
+        animations: roots.flatMap((root) => root.getAnimations({ subtree: true })).map((animation) => {
           const timing = animation.effect.getTiming()
           return { duration: timing.duration, iterations: String(timing.iterations) }
         }),
@@ -197,10 +200,7 @@ async function pendingState(socket: WebSocket): Promise<PendingState> {
   const evaluated = await evaluate(socket, PENDING_PROBE)
   if (evaluated.exceptionDetails) throw new Error(evaluated.exceptionDetails.exception?.description)
   const state = evaluated.value as PendingState
-  if (
-    state.hidden !== "true" ||
-    !["Finding an answer…", "Opening your ticket…"].includes(state.status)
-  ) {
+  if (state.hidden !== "true" || state.status !== "Working on it…") {
     throw new Error(`pending announcement missing: ${JSON.stringify(state)}`)
   }
   return state
@@ -227,15 +227,20 @@ async function intercept(socket: WebSocket): Promise<Map<string, string>> {
   return held
 }
 
-/** Reads the computed theme from a rendered button and provider. */
+/**
+ * Reads the computed theme from a rendered button, the provider, the
+ * surface the provider wraps, and the welcome article.
+ */
 const PROBE = `(() => new Promise((resolve, reject) => {
   const deadline = Date.now() + 45000
   const tick = () => {
     const provider = document.querySelector(".fui-FluentProvider")
     const button = [...document.querySelectorAll("button")].find(
-      (b) => (b.textContent || "").trim() === "Ask",
+      (b) => b.getAttribute("aria-label") === "Ask",
     )
-    if (provider && button) {
+    const surface = provider?.firstElementChild
+    const article = document.querySelector("[data-feed-index]")
+    if (provider && button && surface && article) {
       const style = window.getComputedStyle(button)
       const providerStyle = window.getComputedStyle(provider)
       resolve({
@@ -245,14 +250,14 @@ const PROBE = `(() => new Promise((resolve, reject) => {
         providerFontFamilyBase: providerStyle.getPropertyValue("--fontFamilyBase").trim(),
         providerBrandBackground: providerStyle.getPropertyValue("--colorBrandBackground").trim(),
         controlRadius: style.borderTopLeftRadius,
-        surfaceRadius: window.getComputedStyle(document.querySelector(".fui-Card")).borderTopLeftRadius,
-        neutralBackground: providerStyle.backgroundColor,
+        surfaceRadius: window.getComputedStyle(article).borderTopLeftRadius,
+        neutralBackground: window.getComputedStyle(surface).backgroundColor,
         neutralForeground: providerStyle.getPropertyValue("--colorNeutralForeground1").trim(),
       })
       return
     }
     if (Date.now() >= deadline) {
-      reject(new Error("the app surface never mounted: no themed provider with an Ask button"))
+      reject(new Error("the app surface never mounted: no themed provider with an Ask button and a feed article"))
       return
     }
     setTimeout(tick, 250)
@@ -328,7 +333,7 @@ async function main(): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, 100))
     await evaluate(
       socket,
-      `[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Ask").click()`,
+      `[...document.querySelectorAll("button")].find(b => b.getAttribute("aria-label") === "Ask").click()`,
     )
     const normal = await pendingState(socket)
     if (
@@ -343,40 +348,55 @@ async function main(): Promise<void> {
       features: [{ name: "prefers-reduced-motion", value: "reduce" }],
     })
     const reducedAsk = await pendingState(socket)
-    const answerRequest = held.get("/api/answers")
-    if (!answerRequest) throw new Error("the answer request was not held")
+    const askRequest = held.get("/api/chat")
+    if (!askRequest) throw new Error("the chat request was not held")
+    // The held turn answers with a ticket draft, so the second pending
+    // branch, the confirmation that resumes the run, can be observed too.
+    const draftFixture = [
+      { type: "RUN_STARTED", threadId: "motion-check", runId: "motion-run" },
+      {
+        type: "CUSTOM",
+        name: "ui",
+        value: {
+          component: "ticket_draft",
+          runId: "motion-run",
+          shortDescription: "Local motion fixture",
+          urgency: "normal",
+          caller: { displayName: "Motion check", email: "motion@example.invalid" },
+          system: "table_storage",
+        },
+      },
+      { type: "RUN_FINISHED", threadId: "motion-check", runId: "motion-run", outcome: "interrupt" },
+    ]
+      .map((event) => `data: ${JSON.stringify(event)}\n\n`)
+      .join("")
     await command(socket, "Fetch.fulfillRequest", {
-      requestId: answerRequest,
+      requestId: askRequest,
       responseCode: 200,
-      responseHeaders: [{ name: "Content-Type", value: "application/json" }],
-      body: Buffer.from(
-        JSON.stringify({ text: "Local motion fixture", citations: [], chunks: [] }),
-      ).toString("base64"),
+      responseHeaders: [{ name: "Content-Type", value: "text/event-stream" }],
+      body: Buffer.from(draftFixture).toString("base64"),
     })
     const settled = await evaluate(
       socket,
       `new Promise((resolve, reject) => {
       const deadline = Date.now() + 5000
       const tick = () => {
-        if (!document.querySelector(".fui-Spinner") && document.querySelector('[role="status"]').textContent === "Answer ready.") return resolve(true)
-        if (Date.now() >= deadline) return reject(new Error("held answer did not settle"))
+        if (!document.querySelector(".fui-Spinner") && document.querySelector('form [role="status"]').textContent === "Ticket draft ready. Review it and confirm.") return resolve(true)
+        if (Date.now() >= deadline) return reject(new Error("held turn did not settle"))
         setTimeout(tick, 50)
       }
       tick()
     })`,
     )
     if (settled.exceptionDetails || settled.value !== true)
-      throw new Error("held answer did not settle")
+      throw new Error("held turn did not settle")
     await evaluate(
       socket,
-      `[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Escalate to IT").click()`,
+      `[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Confirm and open ticket").click()`,
     )
     const reducedTicket = await pendingState(socket)
-    if (
-      reducedAsk.status !== "Finding an answer…" ||
-      reducedTicket.status !== "Opening your ticket…" ||
-      !held.has("/api/tickets")
-    ) {
+    const confirmRequest = held.get("/api/chat")
+    if (!confirmRequest || confirmRequest === askRequest) {
       throw new Error("both pending request branches must be observed separately")
     }
     for (const reduced of [reducedAsk, reducedTicket]) {
