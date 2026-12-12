@@ -214,9 +214,12 @@ in steps, in this order:
    hand, by someone signed in to the subscription, with
    `terraform apply` in `infra/terraform/main` against the production
    backend.
-2. **Knowledge base.** The weekly `ingest.yml` run fills the
-   production index; a hand-started run fills staging only. The API
-   reads an index filled before a chunking change, so the app need not
+2. **Knowledge base.** Start `ingest.yml` by hand: it fills the
+   staging index from `main`. The app release's staging evaluation
+   requires that index to hold the checked-out `kb/` and refuses
+   otherwise ("indexed KB tree differs from checked-out KB"). The
+   production index is filled only by the weekly run. The API reads
+   an index filled before a chunking change, so production need not
    wait for it.
 3. **App.** `release.yml` started by hand with `release_app`, from a
    later `main` commit whose own change selects no other component
