@@ -590,6 +590,23 @@ def test_content_and_vectors_and_terminal_probe():
     )
 
 
+def test_search_score_is_not_part_of_a_document():
+    # The live search API adds "@search.score" to every hit.
+    def fetch(rows):
+        return lambda skip: b.canonical({"value": rows if skip == 0 else []})
+
+    deadline = b.Deadline(1000, lambda: 0)
+    plain = b.fingerprint_documents(fetch([row()]), 1, 2, deadline)
+    scored = b.fingerprint_documents(
+        fetch([{**row(), "@search.score": 1.0}]), 1, 2, deadline
+    )
+    assert scored == plain
+    with pytest.raises(b.BaselineError, match="DOCUMENT_SCHEMA"):
+        b.fingerprint_documents(
+            fetch([{**row(), "@search.highlights": {}}]), 1, 2, deadline
+        )
+
+
 @pytest.mark.parametrize(
     "values,count",
     [

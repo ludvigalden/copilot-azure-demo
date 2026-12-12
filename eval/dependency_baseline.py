@@ -1176,6 +1176,11 @@ def fingerprint_documents(
                 "index_snapshot_sha256": content_hasher.hexdigest(),
             }
         for item in values:
+            # Search answers every hit with its relevance score, which a
+            # match-all query does not make a property of the document;
+            # drop it so only the stored fields are fingerprinted.
+            if isinstance(item, dict):
+                item = {k: v for k, v in item.items() if k != "@search.score"}
             if not isinstance(item, dict) or set(item) != {
                 "id",
                 "title",
