@@ -27,7 +27,13 @@ MAX_PAGES = 11
 
 
 class BaselineError(ValueError):
-    """Stable redacted failure; remote bodies and credentials are never reported."""
+    """Stable redacted failure; remote bodies and credentials are never reported.
+
+    ``keys`` may name the schema keys a shape check refused (names only,
+    never values), for the capture probe; the release prints only the code.
+    """
+
+    keys: str = ""
 
 
 def digest(raw: bytes) -> str:
@@ -203,7 +209,17 @@ def exact(value: Any, required: set[str], optional: set[str] | None = None) -> N
         or not required <= set(value)
         or set(value) - (required | (optional or set()))
     ):
-        raise BaselineError("UNSUPPORTED_SCHEMA")
+        error = BaselineError("UNSUPPORTED_SCHEMA")
+        if isinstance(value, dict):
+            names = set(value)
+            allowed = required | (optional or set())
+            error.keys = (
+                "unexpected "
+                + ",".join(sorted(names - allowed))
+                + "; missing "
+                + ",".join(sorted(required - names))
+            )
+        raise error
 
 
 def identifier(value: Any) -> str:

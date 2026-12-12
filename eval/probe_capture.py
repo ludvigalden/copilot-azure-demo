@@ -44,6 +44,8 @@ def main(argv: list[str]) -> int:
             failed = True
             print(f"capture probe: {name}: rejected {error}")
             print(f"capture probe: {name}: raised at {raised_at(error)}")
+            if error.keys:
+                print(f"capture probe: {name}: keys {error.keys}")
         except (KeyError, TypeError, ValueError, AttributeError, OSError) as error:
             # An unexpected response shape; only the type and the place.
             failed = True
