@@ -677,6 +677,23 @@ def test_model_unknown_configuration_rejects():
         b.model_projection(model)
 
 
+def test_model_derived_capabilities_and_rate_limits_are_left_out():
+    # The live deployment GET answers with both; they follow from the model
+    # and the SKU capacity, which the projection already carries.
+    model = {
+        "id": "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/demo-rg/providers/Microsoft.CognitiveServices/accounts/demo-ai/deployments/chat",
+        "properties": {"model": {"name": "chat", "version": "1", "format": "OpenAI"}},
+        "sku": {"name": "Standard", "capacity": 20},
+    }
+    plain = b.model_projection(model)
+    model["properties"]["capabilities"] = {"chatCompletion": "true"}
+    model["properties"]["rateLimits"] = [
+        {"key": "request", "renewalPeriod": 10, "count": 20}
+    ]
+    assert b.model_projection(model) == plain
+    assert b.model_projection(b.model_projection(model) | {"id": model["id"]}) == plain
+
+
 def test_redirect_strips_credentials():
     request = urllib.request.Request(
         "https://api.github.com/a", headers={"Authorization": "secret"}
