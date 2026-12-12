@@ -2658,10 +2658,17 @@ def test_authority_transport_cli_rejection(
     )
     captured = capsys.readouterr()
     assert captured.out == ""
-    assert captured.err == (
+    first, second, rest = captured.err.split("\n", 2)
+    assert first == (
         "release promotion: rejected AUTHORITY_READ_DENIED; "
-        "prepare a new observable same-run bundle\n"
+        "prepare a new observable same-run bundle"
     )
+    assert re.fullmatch(
+        r"release promotion: raised at [a-z_]+\.[A-Za-z_]+:[0-9]+"
+        r"( <- [a-z_]+\.[A-Za-z_<>]+:[0-9]+)*",
+        second,
+    )
+    assert rest == ""
     assert "secret-canary" not in captured.err and "Traceback" not in captured.err
     assert not output.exists()
     assert [path.read_bytes() for path in paths] == originals

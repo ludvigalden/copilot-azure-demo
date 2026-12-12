@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 import time
+import traceback
 import urllib.error
 import urllib.request
 from collections.abc import Callable
@@ -716,6 +717,7 @@ def main(argv: list[str] | None = None) -> int:
             + "; prepare a new observable same-run bundle",
             file=sys.stderr,
         )
+        print("release promotion: raised at " + raised_at(error), file=sys.stderr)
         return 1
     except (
         OSError,
@@ -729,6 +731,28 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 1
+
+
+def raised_at(error: BaseException) -> str:
+    """Where in eval/ a rejection was raised: module, function and line only.
+
+    The stable code alone does not say which of the many checks that share
+    it refused, and a live capture cannot be replayed here. Code locations
+    carry no observed value, so the redaction guarantee holds.
+    """
+    here = Path(__file__).resolve().parent
+    frames = [
+        frame
+        for frame in traceback.extract_tb(error.__traceback__)
+        if Path(frame.filename).resolve().parent == here
+    ]
+    return (
+        " <- ".join(
+            f"{Path(frame.filename).stem}.{frame.name}:{frame.lineno}"
+            for frame in reversed(frames[-6:])
+        )
+        or "unknown"
+    )
 
 
 if __name__ == "__main__":
