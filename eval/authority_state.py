@@ -244,7 +244,9 @@ class Observe:
         except b.BaselineError as error:
             if str(error) in {"AUTHORITY_ROUTE", "RESPONSE_BYTES", "DEADLINE"}:
                 raise
-            raise b.BaselineError("AUTHORITY_READ_DENIED") from None
+            denied = b.BaselineError("AUTHORITY_READ_DENIED")
+            denied.detail = error.detail
+            raise denied from None
         self.deadline.remaining()
         size = response_size(response)
         self.total += size

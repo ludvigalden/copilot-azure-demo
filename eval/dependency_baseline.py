@@ -29,11 +29,12 @@ MAX_PAGES = 11
 class BaselineError(ValueError):
     """Stable redacted failure; remote bodies and credentials are never reported.
 
-    ``keys`` may name the schema keys a shape check refused (names only,
-    never values), for the capture probe; the release prints only the code.
+    ``detail`` may say what a check refused without any observed value: the
+    schema keys a shape check refused, or a remote read's HTTP status, host
+    and last path segments. Only the capture probe prints it.
     """
 
-    keys: str = ""
+    detail: str = ""
 
 
 def digest(raw: bytes) -> str:
@@ -135,6 +136,12 @@ def request_bytes(
             return bounded_read(response, limit, deadline)
     except BaselineError:
         raise
+    except urllib.error.HTTPError as failure:
+        error = BaselineError("REMOTE_UNAVAILABLE")
+        parsed = urllib.parse.urlsplit(url)
+        tail = "/".join(parsed.path.rstrip("/").split("/")[-2:])
+        error.detail = f"HTTP {failure.code} from {parsed.netloc} .../{tail}"
+        raise error from None
     except (OSError, ValueError, urllib.error.URLError, http.client.HTTPException):
         raise BaselineError("REMOTE_UNAVAILABLE") from None
 
@@ -213,8 +220,8 @@ def exact(value: Any, required: set[str], optional: set[str] | None = None) -> N
         if isinstance(value, dict):
             names = set(value)
             allowed = required | (optional or set())
-            error.keys = (
-                "unexpected "
+            error.detail = (
+                "keys: unexpected "
                 + ",".join(sorted(names - allowed))
                 + "; missing "
                 + ",".join(sorted(required - names))
