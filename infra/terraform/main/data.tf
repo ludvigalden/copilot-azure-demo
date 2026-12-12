@@ -101,8 +101,13 @@ resource "azurerm_cognitive_deployment" "chat" {
     # Regional Standard rather than DataZoneStandard: the data-zone quota
     # for this model is 0 on the subscription, while regional capacity is
     # available. Residency is unchanged for a Sweden Central deployment.
+    # Capacity is a rate limit, not a reservation: Standard bills per
+    # token, so 20 (20K tokens and 120 requests a minute) costs nothing
+    # while idle. The agent makes up to five model calls a question
+    # (ADR 0008); at capacity 1 (six requests a minute) one question
+    # could exhaust a minute's allowance.
     name     = "Standard"
-    capacity = 1
+    capacity = 20
   }
 }
 
@@ -117,8 +122,12 @@ resource "azurerm_cognitive_deployment" "embedding" {
   }
 
   sku {
+    # Pay per token, like the chat deployment. The search service embeds
+    # every rewritten query (up to three a retrieval round, two rounds a
+    # question) and every chunk at ingest, so one capacity unit's six
+    # requests a minute throttled both.
     name     = "DataZoneStandard"
-    capacity = 1
+    capacity = 10
   }
 }
 
