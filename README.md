@@ -195,15 +195,32 @@ concurrency of its own:
   staging environment variable is configured — imports and publishes
   it to staging with federated authentication. The setup checklist is
   [docs/power-platform-setup.md](docs/power-platform-setup.md).
-- `release.yml` runs on every push to `main`: it detects which
-  components changed, validates everything through `ci.yml`, and
-  calls the component workflows for what changed. What the release
-  built — image digest, knowledge-base commit, plan hash, solution
-  version — is collected into a `release-identity` artifact, and the
-  production legs that follow sit behind the demo environment's
-  approval: the container app update to the verified digest, the
-  apply of the saved Terraform plan, the production index fill, and
-  the solution import with its API host resolved.
+- `release.yml` runs on pushes to `main` that touch its paths, and
+  by hand. It detects which components the commit changed against
+  its parent and validates everything through `ci.yml`. Its single
+  release policy promotes one thing, the app image: staging, the evaluation gate, a summary, then the container
+  app update to the verified digest behind the demo environment's
+  approval. A commit that also changes the infrastructure, the
+  knowledge base or the Power Platform solution is rejected before
+  staging (`CONDITIONAL_COMPONENTS`, `CONDITIONAL_POWER_PLATFORM`),
+  and so is a hand-started run on such a commit.
+
+A merge that changes several components therefore reaches production
+in steps, in this order:
+
+1. **Infrastructure.** `infra.yml`, started by hand with
+   `release_candidate`, applies staging and saves the production plan
+   behind the demo environment's approval. Production is applied by
+   hand, by someone signed in to the subscription, with
+   `terraform apply` in `infra/terraform/main` against the production
+   backend.
+2. **Knowledge base.** The weekly `ingest.yml` run fills the
+   production index; a hand-started run fills staging only. The API
+   reads an index filled before a chunking change, so the app need not
+   wait for it.
+3. **App.** `release.yml` started by hand with `release_app`, from a
+   later `main` commit whose own change selects no other component
+   (a documentation change does).
 
 The image itself is built by `Dockerfile`: the SPA is built on Node
 first and copied into the Python API image, so one image serves both. Terraform
