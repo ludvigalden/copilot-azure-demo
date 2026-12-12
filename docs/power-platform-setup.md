@@ -23,11 +23,15 @@ internal names.
    The `<org>` host is the environment's URL from the admin center;
    it is deliberately not written down in this repository.
 
-2. **Attach a billing plan (licensing).** In the Azure portal, Power
-   Platform → billing policies: create a pay-as-you-go plan bound to
-   the subscription, and add the environment to it. This is what
-   licenses publishing to Microsoft Teams; the agent's **test pane
-   works without it**, so nothing below is blocked by this step.
+2. **No billing plan.** Use a Developer environment (free with the
+   Power Apps Developer Plan, Dataverse included) and leave it out of
+   any pay-as-you-go billing policy. A pay-as-you-go plan bound to the
+   Azure subscription bills the environment's Dataverse to it every
+   day, used or not: the earlier environment cost about 1.5 kr a day
+   that way (80 kr in 2026). The plan is only needed to publish the
+   Copilot Studio agent to Microsoft Teams, which the demo does not
+   need: the primary agent already serves Teams through the Azure Bot.
+   The **test pane works without it**, so nothing below is blocked.
 
 3. **Register the deploy pipeline as an application user.** In the
    admin center, the environment → Settings → Users + permissions →
@@ -108,10 +112,12 @@ internal names.
      source, running the escalation topic, and calling the profile
      action.
 
-   - **Publish.** Once the agent answers in the test pane, publish it
-     to Microsoft Teams. This is the step the billing plan from step
-     2 licenses; without the plan the publish check fails while the
-     test pane keeps working.
+   - **Publish (optional, paid).** Publishing the agent to Microsoft
+     Teams needs a pay-as-you-go billing plan on the environment, which
+     step 2 leaves out on purpose; without it the publish check fails
+     while the test pane keeps working. Attach a plan only for the
+     time a Teams demonstration of this path needs it, and remove the
+     environment from the plan afterwards.
 
 6. **Verify in the test pane.** Two conversations exercise the whole
    chain:
