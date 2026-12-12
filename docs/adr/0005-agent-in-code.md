@@ -60,3 +60,12 @@ a competing design.
   design notes remain in the repository as the banked secondary
   path, each marked as such where a reader would otherwise take them
   for the primary one.
+
+## Amendment — 2026-12-12: the Python host
+
+The agent now runs on the Microsoft 365 Agents SDK for Python
+(`microsoft-agents-hosting-fastapi`) in the same FastAPI application
+as the API (ADR 0008). Its routing, guest semantics, Adaptive Card and
+managed-identity connections are unchanged. Its knowledge intent runs
+the same graph path as the web chat, so bot answers gain the rewritten
+queries, grading and section-level citations.

@@ -57,3 +57,12 @@ tests in one reviewable place.
 - The knowledge base sits beside the code even though it is prose;
   its citation URLs point at these files in the repository, so the
   layout is part of the product.
+
+## Amendment — 2026-12-12: the API in Python
+
+`services/api/` is now a Python uv project (`src/itsupport`, `tests/`),
+like the ingester and the evaluation project, rather than a .NET
+solution with a sibling test project; ADR 0008 records why. The root
+no longer carries .NET build files (`ItSupport.slnx`,
+`Directory.Packages.props`, `dotnet-tools.json`). The rest of the
+layout is unchanged.

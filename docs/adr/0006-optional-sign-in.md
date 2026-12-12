@@ -54,3 +54,18 @@ partitions on it.
   connector describe the same surface: no security requirement on the
   three endpoints, no 401 responses, and a 429 documented on the two
   guest-open writes.
+
+## Amendment — 2026-12-12: the Python rate limiter
+
+The Python API keeps the same limit: a fixed window per client
+address, twenty requests a minute by default, HTTP 429 beyond it. The
+application implements it itself (`RateLimiter` in
+`services/api/src/itsupport/app.py`). It partitions on the rightmost
+`X-Forwarded-For` entry, the one the Container Apps ingress appends,
+and uvicorn's own proxy-header handling is off, so a client-supplied
+entry cannot choose the bucket. The limit now covers every `/api`
+route except `/api/config`: the profile, answers, the chat stream, and
+ticket creation, listing and lookup. A guest's ticket
+list is scoped to the `X-Guest-Session` id the browser sends. Any
+client can choose that id, so it separates one browser's demo tickets
+from another's; it is not an identity.

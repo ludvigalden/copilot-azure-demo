@@ -55,3 +55,17 @@ project.
   optional.
 - The source-it-yourself route assumes a POSIX shell; this is the
   documented local-development path.
+
+## Amendment — 2026-12-12: the Python API
+
+The configuration names are unchanged: the Python settings loader
+(`services/api/src/itsupport/settings.py`) reads the same
+`__`-separated variables, sourced the same way. The environment is
+named by `APP_ENVIRONMENT`, and anything but `Development` must be fully configured
+or the service refuses to start. The stand-in answer provider is now a
+deterministic stand-in model behind the same interface as Azure
+OpenAI. It routes, rewrites, grades and answers extractively from the
+retrieved passages, so the whole agent graph runs locally and in tests
+without a model. The local search is the same hybrid keyword-plus-
+vector fusion as the Azure path, with a lexical reranker standing in
+for the semantic ranker.

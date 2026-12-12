@@ -184,3 +184,22 @@ produce budget and the gate's recorded-budget ceiling are
 and the weekly `scheduled-eval`) carry `timeout-minutes: 45` (2,400s plus
 checkout, dependency sync, login and upload). Attempt and token caps are
 unchanged: they are sized by the 15-question count, not by the clock.
+
+## Amendment — 2026-12-12: 24 questions, derived budgets
+
+The golden set has 24 questions, and the gate's budgets are derived
+from that count in `eval/gate.py` instead of being written out:
+
+- **Attempts:** 4 answer and 6 judge attempts a question, 240 in all.
+- **Answer reservation:** 24,576 output tokens (24 x 4 x 256).
+- **Judge reservation:** 240,000 tokens.
+- **Deadline:** 3,600 seconds, about 24 x 120 s measured per question
+  plus warm-up and capture. The produce budget and recorded-budget
+  ceiling are 3,600 - 120 = 3,480 seconds.
+- **Timeouts:** the eval-carrying jobs' `timeout-minutes` are 65.
+
+Each answer attempt is one `/api/answers` request, which makes at most
+four model calls (ADR 0008). The 256-token completion limit applies to
+the answer call, which the release capture checks in the agent's
+prompts module. The chat deployment's capacity is raised to 20 so that
+those calls do not throttle the run.

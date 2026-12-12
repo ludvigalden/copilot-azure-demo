@@ -210,3 +210,18 @@ locally, so the same findings surface before a push rather than on it.
 - The cost is mechanical: more markup and handlers, an adapted test
   suite, and the discipline that lint fixes may only restructure —
   accessibility behavior is never the thing removed.
+
+## Amendment — 2026-12-12: the feed with streamed turns
+
+The feed pattern holds with the streamed conversation (ADR 0008).
+Before the first question, the feed holds one welcome article; after
+that it holds one article per turn. Each article is labelled by a
+visually hidden "You asked: …" heading and carries `aria-posinset`,
+`aria-setsize` and `aria-busy` while it streams. The roving keys are
+unchanged. Caret keys stay with any text field, including the ticket
+draft form. Control+End leaves the feed for the question field that
+follows it. When a turn finishes, focus moves to its article; Stop
+returns focus to the question. One polite status region outside the
+feed announces each step as it starts and the outcome when the turn
+ends, so a screen reader hears progress without the streaming text
+being read token by token.
