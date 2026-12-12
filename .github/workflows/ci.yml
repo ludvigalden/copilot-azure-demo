@@ -9,14 +9,14 @@ permissions:
   contents: read
 
 jobs:
-  contract-and-app:
+  contract-and-web:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/setup-dotnet@v6
+      - uses: astral-sh/setup-uv@v10.2.0
         with:
-          dotnet-version: 10.0.x
+          python-version: 3.13
 
       - uses: actions/setup-node@v7
         with:
@@ -24,25 +24,20 @@ jobs:
           cache: npm
           cache-dependency-path: apps/web/package-lock.json
 
-      - name: Restore tools and npm dependencies
-        run: |
-          dotnet tool restore
-          npm ci --prefix apps/web
+      - name: Install npm dependencies
+        run: npm ci --prefix apps/web
 
       - name: Lint the OpenAPI contract
         run: npm run lint:openapi --prefix apps/web
 
+      # The pydantic models, the TypeScript types and the connector
+      # definition all come from the contract; a hand edit to any of
+      # them, or a contract change without regeneration, fails here.
       - name: Regenerate all contract outputs and fail on drift
         run: |
           sh contracts/openapi/generate.sh
           git diff --exit-code
           test -z "$(git status --porcelain)"
-
-      - name: Check .NET formatting
-        run: dotnet format ItSupport.slnx --verify-no-changes
-
-      - name: Test the API
-        run: dotnet test ItSupport.slnx
 
       - name: Lint the SPA
         run: npm run lint --prefix apps/web
@@ -57,7 +52,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        project: [services/ingest, eval]
+        project: [services/api, services/ingest, eval]
     defaults:
       run:
         working-directory: ${{ matrix.project }}
@@ -76,5 +71,49 @@ jobs:
           uv run ruff check .
           uv run ruff format --check .
 
+      # The API declares pyright and its configuration in pyproject.toml.
+      - name: Type-check
+        if: matrix.project == 'services/api'
+        run: uv run pyright
+
       - name: Test
         run: uv run pytest
+
+  # The built SPA against the real API on its stand-ins (ADR 0003): the
+  # deterministic model, the local search and Azurite. Each test also
+  # runs axe for WCAG 2.1 A and AA.
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.2.0
+        with:
+          python-version: 3.13
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Install dependencies and the browser
+        run: |
+          npm ci --prefix apps/web
+          uv sync --locked --project services/api
+          (cd apps/web && npx playwright install --with-deps chromium)
+
+      - name: Build the SPA
+        run: npm run build --prefix apps/web
+
+      - name: Run the end-to-end tests
+        run: npm run e2e --prefix apps/web
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report
+          path: |
+            apps/web/playwright-report
+            apps/web/test-results
+          retention-days: 7

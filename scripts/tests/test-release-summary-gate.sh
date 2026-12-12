@@ -342,8 +342,7 @@ check(
 filter_step = next((s for s in change_steps if s.get("id") == "filter"), {})
 filter_run = str(filter_step.get("run") or "")
 for arm in ("services/api/*|apps/web/*|contracts/*|Dockerfile|"
-            ".dockerignore|Directory.Packages.props)",
-            "dotnet-tools.json|ItSupport.slnx)",
+            ".dockerignore)",
             "kb/*|services/ingest/*)",
             "infra/terraform/main/*)",
             "apps/power-platform/*)"):

@@ -61,9 +61,7 @@ jobs:
           while IFS= read -r path; do
             [ -z "$path" ] && continue
             case "$path" in
-              services/api/*|apps/web/*|contracts/*|Dockerfile|.dockerignore|Directory.Packages.props)
-                app_changed=true ;;
-              dotnet-tools.json|ItSupport.slnx)
+              services/api/*|apps/web/*|contracts/*|Dockerfile|.dockerignore)
                 app_changed=true ;;
               eval/*)
                 evaluation_changed=true ;;

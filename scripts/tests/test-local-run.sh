@@ -154,13 +154,13 @@ command -v uv >/dev/null 2>&1 || {
     echo "skip: uv is not installed" >&2
     exit 77
 }
-for project in eval services/ingest; do
+for project in eval services/ingest services/api; do
     [ -x "$project/.venv/bin/ruff" ] || {
         echo "skip: $project is not synced (ruff missing from its venv)" >&2
         exit 77
     }
 done
-for project in eval services/ingest; do
+for project in eval services/ingest services/api; do
     mkdir -p "$lint_root/$project"
     cp "$project/pyproject.toml" "$project/uv.lock" "$lint_root/$project/"
     ln -s "$PWD/$project/.venv" "$lint_root/$project/.venv"
@@ -229,9 +229,9 @@ cat > "$lint_root/apps/web/src/probe.ts" <<'EOF'
 // A source file that satisfies every enabled rule.
 export const answer = "all good"
 EOF
-for broken in eval services/ingest; do
+for broken in eval services/ingest services/api; do
     label=$(printf '%s' "$broken" | tr / -)
-    for project in eval services/ingest; do
+    for project in eval services/ingest services/api; do
         if [ "$project" = "$broken" ]; then
             printf 'answer=42\n' >"$lint_root/$project/probe.py"
         else
