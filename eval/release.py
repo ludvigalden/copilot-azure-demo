@@ -27,7 +27,8 @@ sys.modules[spec.name] = chunking
 spec.loader.exec_module(chunking)
 chunk_kb = chunking.chunk_kb
 
-ANSWER_PROMPT_SOURCE = "services/api/ItSupport.Api/Answers/AzureRagAnswerProvider.cs"
+ANSWER_PROMPT_SOURCE = "services/api/src/itsupport/agent/prompts.py"
+ANSWER_CAP_LINE = "MAX_ANSWER_TOKENS = 256"
 
 DEADLINE: float | None = None
 
@@ -75,18 +76,24 @@ def normalized_rows(rows: list[dict]) -> list[dict]:
 
 
 def answer_prompt(source: str) -> str:
-    """Extract exactly the system prompt the deployed source compiles."""
-    match = re.search(
-        r'new SystemChatMessage\(\s*"""\n(.*?)\n([ \t]*)"""', source, re.DOTALL
+    """Extract exactly the answer prompt the deployed source defines.
+
+    The prompt must be a module-level ``ANSWER_PROMPT`` assigned one plain
+    triple-quoted literal: anything computed, such as a concatenation or
+    an f-string, could differ at run time from the text hashed here, so
+    it fails closed.
+    """
+    matches = re.findall(
+        r'^ANSWER_PROMPT = """((?:(?!""").)*)"""$', source, re.DOTALL | re.MULTILINE
     )
-    if match is None:
+    if len(matches) != 1:
         raise produce.ProduceError("deployed answer source lacks the answer prompt")
-    lines = match.group(1).split("\n")
-    if any(line and not line.startswith(match.group(2)) for line in lines):
+    prompt = matches[0]
+    if "{" in prompt or "\\" in prompt:
         raise produce.ProduceError(
-            "deployed answer prompt indentation differs from its closing delimiter"
+            "deployed answer prompt is not a plain literal (braces or escapes)"
         )
-    return "\n".join(line.removeprefix(match.group(2)) for line in lines)
+    return prompt
 
 
 def authoritative_source_hashes() -> dict[str, str]:
@@ -170,12 +177,9 @@ def capture(components: list[str]) -> dict:
     provider = command(
         "git",
         "show",
-        f"{image_source}:services/api/ItSupport.Api/Answers/AzureRagAnswerProvider.cs",
+        f"{image_source}:{ANSWER_PROMPT_SOURCE}",
     )
-    if (
-        "MaxOutputTokenCount = 256" not in provider
-        or "new ChatCompletionOptions" not in provider
-    ):
+    if not re.search(rf"^{re.escape(ANSWER_CAP_LINE)}$", provider, re.MULTILINE):
         raise produce.ProduceError(
             "deployed answer source lacks the enforced token cap"
         )
@@ -346,11 +350,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--candidate", type=Path, required=True)
     parser.add_argument("--verify-only", action="store_true")
     args = parser.parse_args(argv)
-    # Deadline sizing (Actions run 37486347804): 15 x ~120s per question
-    # (117.6s steady + 2.0s pacing) + warm-up + capture + 120s reserve
-    # ~= 1967s measured need; sized to 2400s. Budget ceiling is
-    # 2400 - 120 = 2280.
-    DEADLINE = time.monotonic() + 2400
+    # Deadline sizing: see gate.RELEASE_DEADLINE_SECONDS.
+    DEADLINE = time.monotonic() + gate.RELEASE_DEADLINE_SECONDS
     try:
         if args.verify_only:
             candidate = json.loads(args.candidate.read_text())
@@ -430,7 +431,10 @@ def main(argv: list[str] | None = None) -> int:
                     "staging candidate changed during evaluation"
                 )
             verify(document, before)
-        print("release evaluation: all 15 questions passed retrieval and quality gates")
+        print(
+            f"release evaluation: all {gate.GOLDEN_QUESTIONS} questions passed "
+            "retrieval and quality gates"
+        )
         return 0
     except produce.ProduceError as error:
         print(f"release evaluation: {error}", file=sys.stderr)

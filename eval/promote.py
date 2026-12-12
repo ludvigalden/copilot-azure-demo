@@ -20,6 +20,7 @@ from typing import Any
 import approval_proof
 import dependency_baseline as baseline
 import freshness
+import gate
 import produce
 import release
 
@@ -225,11 +226,16 @@ def evaluate(
     deadline: baseline.Deadline,
     output: Path,
 ) -> bytes:
-    duration = min(duration, 2280, int(deadline.end - deadline.clock() - 120))
+    reserve = gate.DEADLINE_RESERVE_SECONDS
+    duration = min(
+        duration,
+        gate.MAX_DURATION_SECONDS,
+        int(deadline.end - deadline.clock() - reserve),
+    )
     if duration < 1:
         raise baseline.BaselineError("POSTCAPTURE_RESERVE")
     started = deadline.clock()
-    producer_end = min(deadline.end - 120, started + duration)
+    producer_end = min(deadline.end - reserve, started + duration)
     producer_deadline = baseline.Deadline(producer_end, deadline.clock)
     config = produce.RunConfig(
         endpoint=candidate["endpoint"],
@@ -334,8 +340,14 @@ def promote(
     result_raw = originals[2]
     refreshed = classification.state == freshness.State.EXPIRED_VALID
     if refreshed:
-        duration = min(2280, max(1, int(deadline.end - deadline.clock() - 120)))
-        if deadline.end - deadline.clock() <= 120:
+        duration = min(
+            gate.MAX_DURATION_SECONDS,
+            max(
+                1,
+                int(deadline.end - deadline.clock() - gate.DEADLINE_RESERVE_SECONDS),
+            ),
+        )
+        if deadline.end - deadline.clock() <= gate.DEADLINE_RESERVE_SECONDS:
             raise baseline.BaselineError("POSTCAPTURE_RESERVE")
         result_raw = producer(candidate, duration)
     result = baseline.object_json(result_raw)
@@ -571,7 +583,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--artifact-digest", default="")
     parser.add_argument("--output", type=Path, default=Path("conditional-evidence"))
     args = parser.parse_args(argv)
-    deadline = baseline.Deadline(time.monotonic() + 2400)
+    deadline = baseline.Deadline(time.monotonic() + gate.RELEASE_DEADLINE_SECONDS)
     try:
         claim = baseline.object_json(args.claim.encode()) if args.claim else None
         if args.mode == "route":

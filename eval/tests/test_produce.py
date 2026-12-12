@@ -433,7 +433,7 @@ def test_all_golden_release_evidence_passes(tmp_path, monkeypatch):
     document, candidate, now = release_fixture(tmp_path, monkeypatch)
     verdict = gate.gate_release_document(document, candidate, now)
     assert verdict.passed, verdict.failures
-    assert len(document["results"]) == 15
+    assert len(document["results"]) == gate.GOLDEN_QUESTIONS
 
 
 @pytest.mark.parametrize("field", gate.CANDIDATE_FIELDS)
@@ -495,7 +495,7 @@ def test_release_negative_controls(tmp_path, monkeypatch, mutation):
         ceiling = produce.RunConfig.__dataclass_fields__["max_duration_seconds"].default
         document["release_evidence"]["budgets"]["max_duration_seconds"] = ceiling + 1
     elif mutation in ("deadline", "recorded-deadline"):
-        limit = 2280 if mutation == "deadline" else 1
+        limit = gate.MAX_DURATION_SECONDS if mutation == "deadline" else 1
         document["release_evidence"]["budgets"]["max_duration_seconds"] = limit
         document["release_evidence"]["started_at"] = (
             now - timedelta(seconds=limit + 1)
@@ -666,13 +666,9 @@ def canned_release(monkeypatch):
             }
         },
         "provider": (
-            "MaxOutputTokenCount = 256\n"
-            "messages.Add(new SystemChatMessage(\n"
-            '    """\n'
-            "    canned answer prompt\n"
-            '    """\n'
-            "))\n"
-            "new ChatCompletionOptions\n"
+            "MAX_ANSWER_TOKENS = 256\n"
+            'ANSWER_PROMPT = """TASK: answer\n'
+            'canned answer prompt"""\n'
         ),
     }
 
@@ -730,7 +726,7 @@ def test_capture_binds_canned_deployment_and_exact_kb(monkeypatch, mutation):
             "deploymentId"
         ] = "other"
     elif mutation == "cap":
-        state["provider"] = "new ChatCompletionOptions"
+        state["provider"] = state["provider"].replace("= 256", "= 4096")
 
     monkeypatch.setattr(release, "command", metadata)
     if mutation == "none":

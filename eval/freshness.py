@@ -42,7 +42,10 @@ def validate_non_age(document: dict[str, Any], candidate: dict[str, Any]) -> Non
     """Evaluate the unchanged strict gate at completion, not at approval time."""
     _, completed, _ = timestamps(document)
     verdict = gate.gate_release_document(document, candidate, completed)
-    if not verdict.passed or len(gate.load_golden_dataset().questions) != 15:
+    if (
+        not verdict.passed
+        or len(gate.load_golden_dataset().questions) != gate.GOLDEN_QUESTIONS
+    ):
         raise ValueError("invalid non-age release evidence")
 
 

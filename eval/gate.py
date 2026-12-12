@@ -16,6 +16,29 @@ MIN_MEAN_RELEVANCE = 4.0
 DEFAULT_K = 3
 FRESHNESS_TTL_SECONDS = 7200
 
+# Every budget below is per question times the golden set's size, so the
+# set and its budgets change together (freshness refuses a set of any
+# other size). The deadline was sized at 15 questions x ~120s measured
+# against a capacity-1 deployment (Actions run 37486347804); 24 questions
+# at that pace need ~2,900s, so the release deadline is 3,600s with a
+# 120s reserve.
+GOLDEN_QUESTIONS = 24
+ANSWER_ATTEMPTS_PER_QUESTION = 4
+JUDGE_ATTEMPTS_PER_QUESTION = 6
+ANSWER_MAX_OUTPUT_TOKENS = 256
+JUDGE_MAX_OUTPUT_TOKENS = 300
+JUDGE_TOKENS_PER_QUESTION = 10_000
+TOTAL_ATTEMPT_CAP = GOLDEN_QUESTIONS * (
+    ANSWER_ATTEMPTS_PER_QUESTION + JUDGE_ATTEMPTS_PER_QUESTION
+)
+ANSWER_OUTPUT_TOKEN_CAP = (
+    GOLDEN_QUESTIONS * ANSWER_ATTEMPTS_PER_QUESTION * ANSWER_MAX_OUTPUT_TOKENS
+)
+JUDGE_TOKEN_CAP = GOLDEN_QUESTIONS * JUDGE_TOKENS_PER_QUESTION
+RELEASE_DEADLINE_SECONDS = 3600
+DEADLINE_RESERVE_SECONDS = 120
+MAX_DURATION_SECONDS = RELEASE_DEADLINE_SECONDS - DEADLINE_RESERVE_SECONDS
+
 # The golden dataset the gate judges every results document against.
 # Pure-function callers (the tests) may pass their own dataset seam;
 # the CLI and the default document validation load this one.
@@ -482,9 +505,10 @@ def gate_release_document(
         duration_limit = _resolve(
             document, "release_evidence.budgets.max_duration_seconds"
         )
-        # 2280 = the 2400s release DEADLINE minus its 120s reserve; see the
-        # sizing comment in release.py.
-        if type(duration_limit) is not int or not 1 <= duration_limit <= 2280:
+        if (
+            type(duration_limit) is not int
+            or not 1 <= duration_limit <= MAX_DURATION_SECONDS
+        ):
             failures.append("invalid evaluation deadline")
         elif (completed - started).total_seconds() > duration_limit:
             failures.append("evaluation exceeded deadline")
@@ -498,15 +522,15 @@ def gate_release_document(
         rows = []
     budgets = record(evidence.get("budgets"), "budgets")
     limits = {
-        "answer_attempts_per_question": 4,
-        "judge_attempts_per_question": 6,
-        "total_attempt_cap": 150,
-        "answer_max_output_tokens": 256,
-        "answer_output_token_cap": 15360,
-        "judge_max_output_tokens": 300,
+        "answer_attempts_per_question": ANSWER_ATTEMPTS_PER_QUESTION,
+        "judge_attempts_per_question": JUDGE_ATTEMPTS_PER_QUESTION,
+        "total_attempt_cap": TOTAL_ATTEMPT_CAP,
+        "answer_max_output_tokens": ANSWER_MAX_OUTPUT_TOKENS,
+        "answer_output_token_cap": ANSWER_OUTPUT_TOKEN_CAP,
+        "judge_max_output_tokens": JUDGE_MAX_OUTPUT_TOKENS,
         "judge_input_byte_cap": 8000,
-        "judge_token_cap": 150000,
-        "max_duration_seconds": 2280,
+        "judge_token_cap": JUDGE_TOKEN_CAP,
+        "max_duration_seconds": MAX_DURATION_SECONDS,
     }
     for key, limit in limits.items():
         if (
@@ -516,35 +540,47 @@ def gate_release_document(
             failures.append(f"recorded budget differs from enforced policy: {key}")
     usage = record(_resolve(document, "run.usage"), "run.usage")
     answer_attempts = integer(
-        usage.get("answer_attempts"), count, count * 4, "answer_attempts"
+        usage.get("answer_attempts"),
+        count,
+        count * ANSWER_ATTEMPTS_PER_QUESTION,
+        "answer_attempts",
     )
     judge_attempts = integer(
-        usage.get("judge_attempts"), count, count * 6, "judge_attempts"
+        usage.get("judge_attempts"),
+        count,
+        count * JUDGE_ATTEMPTS_PER_QUESTION,
+        "judge_attempts",
     )
     if answer_attempts + judge_attempts > integer(
-        budgets.get("total_attempt_cap"), 1, 150, "total attempts"
+        budgets.get("total_attempt_cap"), 1, TOTAL_ATTEMPT_CAP, "total attempts"
     ):
         failures.append("aggregate attempt budget exceeded")
     for key in ("answer_calls", "judge_calls"):
         integer(usage.get(key), count, count, key)
     prompt_tokens = integer(
-        usage.get("judge_prompt_tokens"), 1, 150000, "judge_prompt_tokens"
+        usage.get("judge_prompt_tokens"), 1, JUDGE_TOKEN_CAP, "judge_prompt_tokens"
     )
     completion_tokens = integer(
-        usage.get("judge_completion_tokens"), 1, count * 300, "judge_completion_tokens"
+        usage.get("judge_completion_tokens"),
+        1,
+        count * JUDGE_MAX_OUTPUT_TOKENS,
+        "judge_completion_tokens",
     )
     reserved = record(evidence.get("usage"), "reserved usage")
     answer_reserved = integer(
-        reserved.get("reserved_answer_output_tokens"), 1, 15360, "answer reservations"
+        reserved.get("reserved_answer_output_tokens"),
+        1,
+        ANSWER_OUTPUT_TOKEN_CAP,
+        "answer reservations",
     )
     judge_reserved = integer(
-        reserved.get("reserved_judge_tokens"), 1, 150000, "judge reservations"
+        reserved.get("reserved_judge_tokens"), 1, JUDGE_TOKEN_CAP, "judge reservations"
     )
-    if answer_reserved != answer_attempts * 256:
+    if answer_reserved != answer_attempts * ANSWER_MAX_OUTPUT_TOKENS:
         failures.append("answer reservations contradict attempts")
     if (
         prompt_tokens + completion_tokens > judge_reserved
-        or judge_reserved < judge_attempts * 300
+        or judge_reserved < judge_attempts * JUDGE_MAX_OUTPUT_TOKENS
     ):
         failures.append("actual judge tokens or attempts exceed reservations")
     totals = {
@@ -570,10 +606,10 @@ def gate_release_document(
             failures.append("evaluation contains a failed answer or judgment")
         row_usage = record(row.get("usage"), "question usage")
         for key, upper in (
-            ("answer_attempts", 4),
-            ("judge_attempts", 6),
+            ("answer_attempts", ANSWER_ATTEMPTS_PER_QUESTION),
+            ("judge_attempts", JUDGE_ATTEMPTS_PER_QUESTION),
             ("judge_prompt_tokens", 48000),
-            ("judge_completion_tokens", 300),
+            ("judge_completion_tokens", JUDGE_MAX_OUTPUT_TOKENS),
             ("reserved_judge_tokens", 49800),
         ):
             totals[key] += integer(row_usage.get(key), 1, upper, f"question {key}")
