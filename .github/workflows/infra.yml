@@ -33,7 +33,9 @@ jobs:
   infra:
     uses: ./.github/workflows/infra-candidate.yml
     with:
-      release_candidate: ${{ inputs.release_candidate }}
+      # `inputs` is empty on pull_request; a boolean input refuses the
+      # resulting empty string and the run fails before any job starts.
+      release_candidate: ${{ inputs.release_candidate == true }}
     permissions:
       contents: read
       id-token: write
