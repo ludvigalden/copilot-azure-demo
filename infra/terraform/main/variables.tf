@@ -125,3 +125,19 @@ variable "servicenow_password" {
   default     = ""
   sensitive   = true
 }
+
+# In the subscription's billing currency, SEK. Idle, the group costs öre:
+# the container app scales to zero, AI Search is on the free tier and the
+# models are billed per token. The amount leaves room for real
+# conversations and still flags a leak within days.
+variable "monthly_budget" {
+  description = "Monthly cost budget for this root's resource group, in the billing currency (SEK)."
+  type        = number
+  default     = 30
+}
+
+variable "budget_contact_emails" {
+  description = "Addresses mailed by the budget alerts, besides the resource group's owners."
+  type        = list(string)
+  default     = []
+}
