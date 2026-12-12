@@ -404,6 +404,15 @@ def test_null_secrets_are_absence_not_a_crash():
     assert result["secret_references"] == {}
 
 
+@pytest.mark.parametrize("plane", ["staging", "production"])
+def test_null_revision_suffix_is_the_empty_suffix(plane):
+    # The live production GET answers revisionSuffix: null.
+    path = ("properties", "template", "revisionSuffix")
+    result = b.app_projection(set_path(live_app(plane), path, None))
+    assert result["revision_suffix"] == ""
+    assert result == b.app_projection(live_app(plane))
+
+
 def test_non_list_secrets_fail():
     path = ("properties", "configuration", "secrets")
     with pytest.raises(b.BaselineError, match="SECRET_VERSION_UNOBSERVABLE"):

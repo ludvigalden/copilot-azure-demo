@@ -880,7 +880,9 @@ def app_projection(app: dict[str, Any]) -> dict[str, Any]:
         "scale": properties["template"]["scale"],
         "environment_id": text(properties.get("managedEnvironmentId")),
         "workload_profile": text(properties.get("workloadProfileName")),
-        "revision_suffix": properties["template"].get("revisionSuffix", ""),
+        # ARM encodes an unset suffix as an explicit null; project it as
+        # the empty suffix so the live GET and the authored form agree.
+        "revision_suffix": properties["template"].get("revisionSuffix") or "",
         "identity_settings": identity_settings,
         "runtime": runtime,
     }
