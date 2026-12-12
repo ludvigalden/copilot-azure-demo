@@ -312,38 +312,7 @@ jobs:
           components="app"
           [ "$PP" != true ] || components="$components power_platform"
           [ "$EVALUATION" != true ] || components="$components evaluation"
-          python3 - <<'PY'
-          import json
-          import os
-          from pathlib import Path
-          root = '/subscriptions/' + os.environ['SUBSCRIPTION'] + '/resourceGroups/'
-          targets = {}
-          for plane, key in (('staging', 'STAGING_PREFIX'), ('production', 'PRODUCTION_PREFIX')):
-              prefix = os.environ[key]
-              if not prefix:
-                  raise SystemExit('explicit target prefix required')
-              # Terraform names the search service '<prefix>-srch'. A shared
-              # run consumes the owner's search service and AI account rather
-              # than owning them, so the dependency owner is the shared prefix
-              # for the staging plane and the plane prefix for the production
-              # owner; the coalesce mirrors the declared state.
-              owner = (os.environ['SHARED_PREFIX'] or prefix) if plane == 'staging' else prefix
-              targets[plane] = {
-                  'tenant_id': os.environ['TENANT'], 'subscription_id': os.environ['SUBSCRIPTION'],
-                  'app_resource_id': root + prefix + '-rg/providers/Microsoft.App/containerApps/' + prefix + '-app',
-                  'search_resource_id': (
-                      root + owner + '-rg/providers/Microsoft.Search/searchServices/' + owner + '-srch'
-                  ),
-                  'ai_resource_id': (
-                      root + owner + '-rg/providers/Microsoft.CognitiveServices/accounts/' + owner + '-ai'
-                  ),
-                  'tickets_resource_id': os.environ[plane.upper() + '_TICKETS_RESOURCE_ID'],
-                  'index_name': os.environ[plane.upper() + '_INDEX'],
-                  'chat_deployment': os.environ[plane.upper() + '_CHAT'],
-                  'embedding_deployment': os.environ[plane.upper() + '_EMBEDDING'],
-              }
-          Path('capture-targets.json').write_text(json.dumps(targets))
-          PY
+          python3 eval/capture_targets.py capture-targets.json
           uv run --locked --project services/ingest python eval/promote.py prepare --claim "$CONDITIONAL_CLAIM" \
             --targets capture-targets.json --components $components --output conditional-baseline
           {

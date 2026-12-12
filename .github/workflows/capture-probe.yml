@@ -1,0 +1,67 @@
+# The release's approval capture, alone, on demand. A release reaches that
+# capture only after validation, the image build, the staging deploy and the
+# release evaluation; this runs the capture by itself against both live
+# planes and prints, per plane, a stable code and where in eval/ it was
+# raised. Read-only: it writes nothing, deploys nothing and takes no lease.
+name: Capture probe
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_run_id:
+        description: "A Release run whose release-identity artifact holds the candidate (optional; validates the whole baseline)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    # The same environment and variables as the release's approval capture.
+    environment: staging
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - if: inputs.release_run_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: release-identity
+          run-id: ${{ inputs.release_run_id }}
+          github-token: ${{ github.token }}
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - uses: astral-sh/setup-uv@v10.2.0
+        with:
+          version: latest
+      - run: uv sync --locked --project services/ingest
+      - name: Capture both planes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TENANT: ${{ vars.AZURE_TENANT_ID }}
+          SUBSCRIPTION: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          STAGING_PREFIX: ${{ vars.NAME_PREFIX }}
+          PRODUCTION_PREFIX: ${{ vars.PRODUCTION_NAME_PREFIX }}
+          STAGING_TICKETS_RESOURCE_ID: ${{ vars.STAGING_TICKETS_RESOURCE_ID }}
+          PRODUCTION_TICKETS_RESOURCE_ID: ${{ vars.PRODUCTION_TICKETS_RESOURCE_ID }}
+          SHARED_PREFIX: ${{ vars.SHARED_PREFIX }}
+          STAGING_INDEX: ${{ vars.INDEX_NAME || 'kb' }}
+          STAGING_CHAT: ${{ vars.CHAT_DEPLOYMENT_NAME || 'chat' }}
+          STAGING_EMBEDDING: ${{ vars.EMBEDDING_DEPLOYMENT_NAME || 'embedding' }}
+          PRODUCTION_INDEX: ${{ vars.PRODUCTION_INDEX_NAME || 'kb' }}
+          PRODUCTION_CHAT: ${{ vars.PRODUCTION_CHAT_DEPLOYMENT_NAME || 'chat' }}
+          PRODUCTION_EMBEDDING: ${{ vars.PRODUCTION_EMBEDDING_DEPLOYMENT_NAME || 'embedding' }}
+        run: |
+          set -o pipefail
+          candidate=()
+          [ ! -f evidence/candidate.json ] || candidate=(--candidate evidence/candidate.json)
+          uv run --locked --project services/ingest python eval/probe_capture.py "${candidate[@]}" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
