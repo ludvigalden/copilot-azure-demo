@@ -233,3 +233,10 @@ development section above covers the zero-Azure setup.
 - [Power Platform setup checklist](docs/power-platform-setup.md) —
   the one-time environment setup and verification for the banked
   path.
+
+## Third-party fonts
+
+The web app bundles IBM Plex Sans and IBM Plex Mono (© IBM Corp.,
+SIL Open Font License 1.1), through the `@fontsource-variable/ibm-plex-sans`
+and `@fontsource/ibm-plex-mono` packages, whose `LICENSE` files carry the
+licence text. The repository's own licence does not cover them.

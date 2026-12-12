@@ -8,13 +8,27 @@ import {
 } from "@fluentui/react-components"
 import { type ReactNode, StrictMode } from "react"
 import { createRoot } from "react-dom/client"
+import "@fontsource-variable/ibm-plex-sans"
+import "@fontsource/ibm-plex-mono/latin-400.css"
+import "@fontsource/ibm-plex-mono/latin-500.css"
 import { App } from "./App"
 import { api, needsAuth } from "./api/client"
-import { appTheme } from "./theme"
+import { ThemeModeProvider, themeFor } from "./themeMode"
 
 const useGlobalStyles = makeStaticStyles({
   body: { margin: 0 },
   "*, *::before, *::after": { boxSizing: "border-box" },
+  ".visually-hidden": {
+    position: "absolute",
+    width: "1px",
+    height: "1px",
+    padding: 0,
+    margin: "-1px",
+    overflow: "hidden",
+    clip: "rect(0 0 0 0)",
+    whiteSpace: "nowrap",
+    border: 0,
+  },
 })
 
 const useStyles = makeStyles({
@@ -43,9 +57,17 @@ function AppSurface({ children }: { children: ReactNode }) {
   useGlobalStyles()
   const styles = useStyles()
   return (
-    <FluentProvider theme={appTheme} className={styles.provider}>
-      {children}
-    </FluentProvider>
+    <ThemeModeProvider>
+      {(mode) => (
+        // The surface styles go on an inner element: Fluent copies the
+        // provider's className onto every portal mount node, so a
+        // full-height background there would cover the app whenever a
+        // tooltip or menu opens.
+        <FluentProvider theme={themeFor(mode)}>
+          <div className={styles.provider}>{children}</div>
+        </FluentProvider>
+      )}
+    </ThemeModeProvider>
   )
 }
 

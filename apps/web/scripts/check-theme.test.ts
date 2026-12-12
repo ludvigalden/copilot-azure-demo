@@ -23,7 +23,8 @@ describe("the theme gate acceptance predicate", () => {
   it("accepts an equivalent font stack regardless of spacing after commas", () => {
     const spaced = {
       ...computed,
-      fontFamily: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+      fontFamily:
+        '"IBM Plex Sans Variable", "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif',
     }
     expect(themeRejection(spaced)).toBe("")
   })
