@@ -590,6 +590,23 @@ def test_content_and_vectors_and_terminal_probe():
     )
 
 
+def test_search_score_is_not_part_of_a_document():
+    # The live search API adds "@search.score" to every hit.
+    def fetch(rows):
+        return lambda skip: b.canonical({"value": rows if skip == 0 else []})
+
+    deadline = b.Deadline(1000, lambda: 0)
+    plain = b.fingerprint_documents(fetch([row()]), 1, 2, deadline)
+    scored = b.fingerprint_documents(
+        fetch([{**row(), "@search.score": 1.0}]), 1, 2, deadline
+    )
+    assert scored == plain
+    with pytest.raises(b.BaselineError, match="DOCUMENT_SCHEMA"):
+        b.fingerprint_documents(
+            fetch([{**row(), "@search.highlights": {}}]), 1, 2, deadline
+        )
+
+
 @pytest.mark.parametrize(
     "values,count",
     [
@@ -658,6 +675,23 @@ def test_model_unknown_configuration_rejects():
     model["properties"]["unknown"] = "sensitive remote response"
     with pytest.raises(b.BaselineError, match="^UNSUPPORTED_SCHEMA$"):
         b.model_projection(model)
+
+
+def test_model_derived_capabilities_and_rate_limits_are_left_out():
+    # The live deployment GET answers with both; they follow from the model
+    # and the SKU capacity, which the projection already carries.
+    model = {
+        "id": "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/demo-rg/providers/Microsoft.CognitiveServices/accounts/demo-ai/deployments/chat",
+        "properties": {"model": {"name": "chat", "version": "1", "format": "OpenAI"}},
+        "sku": {"name": "Standard", "capacity": 20},
+    }
+    plain = b.model_projection(model)
+    model["properties"]["capabilities"] = {"chatCompletion": "true"}
+    model["properties"]["rateLimits"] = [
+        {"key": "request", "renewalPeriod": 10, "count": 20}
+    ]
+    assert b.model_projection(model) == plain
+    assert b.model_projection(b.model_projection(model) | {"id": model["id"]}) == plain
 
 
 def test_redirect_strips_credentials():
@@ -3501,3 +3535,63 @@ def test_embedding_dimensions_echo_does_not_satisfy_vector_gate(dimensions, erro
     embedding["dimensions"] = dimensions
     with pytest.raises(b.BaselineError, match="^" + error + "$"):
         project_live(payload)
+
+
+def missing_auth_config(h, monkeypatch, status):
+    transport = h["transport"]
+
+    def answer(url, headers, deadline, method="GET", body=None, limit=b.PAGE_BYTES):
+        if url.split("?", 1)[0].endswith("/authConfigs/current"):
+            error = b.BaselineError("REMOTE_UNAVAILABLE")
+            error.detail = (
+                f"HTTP {status} from management.azure.com .../authConfigs/current"
+            )
+            raise error
+        return transport(url, headers, deadline, method=method, body=body, limit=limit)
+
+    monkeypatch.setattr(b, "request_bytes", answer)
+
+
+def test_actual_capture_without_easy_auth_projects_disabled(
+    prospective_route, monkeypatch
+):
+    """An app that never configured Easy Auth answers 404 for authConfigs."""
+    h = prospective_route
+    missing_auth_config(h, monkeypatch, 404)
+    captured = b.AzureCapture(b.Deadline(2400, lambda: 0)).capture(
+        h["targets"]["staging"]
+    )
+    assert captured["external_state"]["auth_config"] == {
+        "platform": {"enabled": False},
+        "globalValidation": {},
+        "identityProviders": {},
+    }
+
+
+def test_actual_capture_denied_auth_config_still_rejects(
+    prospective_route, monkeypatch
+):
+    h = prospective_route
+    missing_auth_config(h, monkeypatch, 403)
+    with pytest.raises(b.BaselineError, match="^AUTHORITY_READ_DENIED$") as raised:
+        b.AzureCapture(b.Deadline(2400, lambda: 0)).capture(h["targets"]["staging"])
+    assert raised.value.detail.startswith("HTTP 403 ")
+
+
+def test_http_failure_detail_names_status_and_path_only(monkeypatch):
+    url = (
+        "https://management.azure.com/subscriptions/11111111-1111-1111-1111-111111111111"
+        "/resourceGroups/demo-rg/providers/Microsoft.App/containerApps/demo-app"
+        "/authConfigs/current?api-version=2026-07-01"
+    )
+
+    class Opener:
+        def open(self, request, timeout):
+            raise urllib.error.HTTPError(url, 404, "Not Found", HTTPMessage(), None)
+
+    monkeypatch.setattr(b.urllib.request, "build_opener", lambda *_: Opener())
+    with pytest.raises(b.BaselineError, match="^REMOTE_UNAVAILABLE$") as raised:
+        b.request_bytes(url, {}, b.Deadline(1000, lambda: 0))
+    assert raised.value.detail == (
+        "HTTP 404 from management.azure.com .../authConfigs/current"
+    )

@@ -317,16 +317,34 @@ def collection(get: Callable[[str], dict[str, Any]], url: str) -> list[dict[str,
     raise b.BaselineError("EXTERNAL_PAGINATION")
 
 
+# The projection of an app without an Easy Auth configuration: disabled,
+# with no validation and no identity providers.
+def disabled_auth_config() -> dict[str, Any]:
+    return {
+        "platform": {"enabled": False},
+        "globalValidation": {},
+        "identityProviders": {},
+    }
+
+
 def capture(
     get: Callable[[str], dict[str, Any]],
     target: dict[str, Any],
     app: dict[str, Any],
     models: dict[str, Any],
 ) -> dict[str, Any]:
-    auth = get(
-        f"https://management.azure.com{target['app_resource_id']}/authConfigs/current?api-version=2026-07-01"
-    )
-    auth_properties = auth["properties"]
+    try:
+        auth = get(
+            f"https://management.azure.com{target['app_resource_id']}/authConfigs/current?api-version=2026-07-01"
+        )
+        auth_properties = auth["properties"]
+    except b.BaselineError as error:
+        # An app that never configured Easy Auth has no authConfigs child:
+        # ARM answers 404. That is the disabled configuration, the only one
+        # supported, so it projects as that. Any other failure still rejects.
+        if not error.detail.startswith("HTTP 404 "):
+            raise
+        auth_properties = disabled_auth_config()
     b.exact(auth_properties, {"platform", "globalValidation", "identityProviders"})
     client = app["effective_environment"]["AzureAd__ClientId"]
     root = "https://graph.microsoft.com/v1.0"

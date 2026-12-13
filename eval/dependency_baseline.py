@@ -27,7 +27,14 @@ MAX_PAGES = 11
 
 
 class BaselineError(ValueError):
-    """Stable redacted failure; remote bodies and credentials are never reported."""
+    """Stable redacted failure; remote bodies and credentials are never reported.
+
+    ``detail`` may say what a check refused without any observed value: the
+    schema keys a shape check refused, or a remote read's HTTP status, host
+    and last path segments. Only the capture probe prints it.
+    """
+
+    detail: str = ""
 
 
 def digest(raw: bytes) -> str:
@@ -129,6 +136,12 @@ def request_bytes(
             return bounded_read(response, limit, deadline)
     except BaselineError:
         raise
+    except urllib.error.HTTPError as failure:
+        error = BaselineError("REMOTE_UNAVAILABLE")
+        parsed = urllib.parse.urlsplit(url)
+        tail = "/".join(parsed.path.rstrip("/").split("/")[-2:])
+        error.detail = f"HTTP {failure.code} from {parsed.netloc} .../{tail}"
+        raise error from None
     except (OSError, ValueError, urllib.error.URLError, http.client.HTTPException):
         raise BaselineError("REMOTE_UNAVAILABLE") from None
 
@@ -203,7 +216,17 @@ def exact(value: Any, required: set[str], optional: set[str] | None = None) -> N
         or not required <= set(value)
         or set(value) - (required | (optional or set()))
     ):
-        raise BaselineError("UNSUPPORTED_SCHEMA")
+        error = BaselineError("UNSUPPORTED_SCHEMA")
+        if isinstance(value, dict):
+            names = set(value)
+            allowed = required | (optional or set())
+            error.detail = (
+                "keys: unexpected "
+                + ",".join(sorted(names - allowed))
+                + "; missing "
+                + ",".join(sorted(required - names))
+            )
+        raise error
 
 
 def identifier(value: Any) -> str:
@@ -1176,6 +1199,11 @@ def fingerprint_documents(
                 "index_snapshot_sha256": content_hasher.hexdigest(),
             }
         for item in values:
+            # Search answers every hit with its relevance score, which a
+            # match-all query does not make a property of the document;
+            # drop it so only the stored fields are fingerprinted.
+            if isinstance(item, dict):
+                item = {k: v for k, v in item.items() if k != "@search.score"}
             if not isinstance(item, dict) or set(item) != {
                 "id",
                 "title",
@@ -1241,7 +1269,14 @@ def azure_token(resource: str, deadline: Deadline) -> str:
 
 
 def model_projection(model: dict[str, Any]) -> dict[str, Any]:
-    properties = model["properties"]
+    # ARM also answers with the deployment's capabilities and rate limits.
+    # Both are read-only and follow from the model and the SKU capacity,
+    # which are projected; they are left out rather than compared twice.
+    properties = {
+        key: value
+        for key, value in model["properties"].items()
+        if key not in ("capabilities", "rateLimits")
+    }
     exact(
         properties,
         {"model"},

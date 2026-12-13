@@ -162,6 +162,22 @@ resource "azuread_app_role_assignment" "cd_graph_owned_apps" {
   resource_object_id  = data.azuread_service_principal.graph.object_id
 }
 
+# The release's approval capture reads the API application's directory
+# state before production is approved: its delegated permission grants, the
+# app role assignments to its service principal, and the groups among the
+# principals that hold access. Read-only roles, so the capture can observe
+# what it compares and nothing more.
+resource "azuread_app_role_assignment" "cd_graph_capture_reads" {
+  for_each = toset([
+    "Application.Read.All",
+    "DelegatedPermissionGrant.Read.All",
+    "GroupMember.Read.All",
+  ])
+  app_role_id         = data.azuread_service_principal.graph.app_role_ids[each.value]
+  principal_object_id = azuread_service_principal.cd.object_id
+  resource_object_id  = data.azuread_service_principal.graph.object_id
+}
+
 # The API application this pipeline creates does not list its creator as an
 # owner, and the CD identity manages only what it owns — so the shared run
 # could not attach its managed identity's federated credential to it. The
