@@ -3697,6 +3697,7 @@ def test_authority_actual_keyless_search_has_no_search_principal(
         del search["identity"]
     else:
         search["identity"] = identity
+    keyed_vectorizer(h)
     captured = b.AzureCapture(b.Deadline(2400, lambda: 0)).capture(target)
     authority = captured["authority"]
     assert authority["searchIdentity"] is None
@@ -3706,3 +3707,55 @@ def test_authority_actual_keyless_search_has_no_search_principal(
         o["operation"].endswith("/embeddings/action")
         for o in authority["arm"]["effective"]
     )
+
+
+def keyed_vectorizer(h):
+    """The live shape: the service redacts the vectorizer's account key."""
+    for item in h["definition"]["vectorSearch"]["vectorizers"]:
+        item["azureOpenAIParameters"]["apiKey"] = "<redacted>"
+
+
+@pytest.mark.parametrize("vectorizer", ["identity", "none", "absent"])
+def test_actual_keyless_search_requires_a_keyed_vectorizer(
+    prospective_route, vectorizer
+):
+    """Without a search principal nothing else could authorize embeddings."""
+    h = prospective_route
+    target = h["targets"]["staging"]
+    del h["responses"][target["search_resource_id"]]["identity"]
+    vectorizers = h["definition"]["vectorSearch"]["vectorizers"]
+    if vectorizer == "identity":
+        vectorizers[0]["azureOpenAIParameters"]["authIdentity"] = "system"
+    elif vectorizer == "absent":
+        vectorizers.clear()
+        for profile in h["definition"]["vectorSearch"]["profiles"]:
+            profile.pop("vectorizer", None)
+    with pytest.raises(
+        b.BaselineError, match="^INDEX_VECTORIZER_AUTHORITY_UNOBSERVABLE$"
+    ):
+        b.AzureCapture(b.Deadline(2400, lambda: 0)).capture(target)
+
+
+def test_a_missing_workload_principal_refuses_as_a_baseline_error(prospective_route):
+    """Only the search principal may be None; a missing workload is refused."""
+    import authority_state
+
+    h = prospective_route
+    target = h["targets"]["staging"]
+    captured = b.AzureCapture(b.Deadline(2400, lambda: 0)).capture(target)
+    captured["authority"]["workload"]["principal"] = None
+    with pytest.raises(b.BaselineError):
+        authority_state.validate(
+            captured["authority"],
+            target,
+            captured["app"],
+            captured["external_state"],
+        )
+    captured["authority"]["api"] = None
+    with pytest.raises(b.BaselineError):
+        authority_state.validate(
+            captured["authority"],
+            target,
+            captured["app"],
+            captured["external_state"],
+        )

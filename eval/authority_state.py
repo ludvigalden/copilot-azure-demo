@@ -1235,14 +1235,16 @@ def validate(
     ) != table_endpoint(app["effective_environment"]["Tickets__ServiceUri"]):
         fail("TICKETS_ENDPOINT_BINDING")
     b.exact(value["workload"], {"resourceId", "properties", "principal"})
-    for principal, kind in (
-        (value["api"], "Application"),
-        (value["workload"]["principal"], "ManagedIdentity"),
-        (value["searchIdentity"], "ManagedIdentity"),
-    ):
-        # A keyless search service has no principal (keyless_search).
-        if principal is not None or kind != "ManagedIdentity":
-            validate_principal(principal, target["tenant_id"], kind)
+    validate_principal(value["api"], target["tenant_id"], "Application")
+    validate_principal(
+        value["workload"]["principal"], target["tenant_id"], "ManagedIdentity"
+    )
+    # Only the search service may have no principal (keyless_search); the
+    # capture then requires a keyed index vectorizer (dependency_baseline).
+    if value["searchIdentity"] is not None:
+        validate_principal(
+            value["searchIdentity"], target["tenant_id"], "ManagedIdentity"
+        )
     if (
         value["api"]["id"] != external["service_principal"]["id"]
         or value["api"]["appId"] != app["effective_environment"]["AzureAd__ClientId"]

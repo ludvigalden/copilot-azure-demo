@@ -1157,6 +1157,26 @@ def index_projection(
     }
 
 
+def keyless_vectorizer_bound(
+    authority: dict[str, Any], definition: dict[str, Any]
+) -> None:
+    """A search service without an identity must call the model with a key.
+
+    Without a search principal the authority capture requires no
+    embeddings authority, which holds only while every vectorizer of the
+    index authenticates with the account key. A vectorizer that would use
+    an identity, or none, refuses the plane.
+    """
+    if authority["searchIdentity"] is not None:
+        return
+    vectorizers = definition["vectorSearch"]["vectorizers"]
+    if not vectorizers or any(
+        item["azureOpenAIParameters"]["credentialKind"] != "apiKey-present-redacted"
+        for item in vectorizers
+    ):
+        raise BaselineError("INDEX_VECTORIZER_AUTHORITY_UNOBSERVABLE")
+
+
 def fingerprint_documents(
     fetch: Callable[[int], bytes],
     count: int,
@@ -1463,6 +1483,7 @@ class AzureCapture:
         authority = authority_state.capture(
             observer, self.deadline, target, app, search, external
         )
+        keyless_vectorizer_bound(authority, definition)
         return {
             "target": target,
             "authority": authority,
