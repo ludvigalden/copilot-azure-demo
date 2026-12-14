@@ -3641,3 +3641,28 @@ def external_state_validate_rai(policy):
     state = observable_external(af.API_CLIENT)
     state["rai"] = {"chat": policy, "embedding": policy}
     external_state.validate(state)
+
+
+def test_web_redirect_uri_settings_must_repeat_the_redirect_uris():
+    """Graph repeats each web redirect URI with its index; the sets must agree."""
+    import external_state
+
+    state = observable_external(af.API_CLIENT)
+    web = state["application"]["web"]
+    web["redirectUris"] = ["https://b.example/", "https://a.example/"]
+    web["redirectUriSettings"] = [
+        {"uri": "https://a.example/", "index": None},
+        {"uri": "https://b.example/", "index": 1},
+    ]
+    external_state.validate(state)
+    normalized = external_state.normalize(copy.deepcopy(state))
+    assert normalized["application"]["web"]["redirectUris"] == [
+        "https://a.example/",
+        "https://b.example/",
+    ]
+    web["redirectUriSettings"] = [{"uri": "https://c.example/", "index": None}]
+    with pytest.raises(b.BaselineError, match="^EXTERNAL_STATE_SCHEMA$"):
+        external_state.validate(state)
+    web["redirectUriSettings"] = [{"uri": "https://a.example/", "extra": 1}]
+    with pytest.raises(b.BaselineError):
+        external_state.validate(state)

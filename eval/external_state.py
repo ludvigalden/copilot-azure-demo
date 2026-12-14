@@ -105,6 +105,10 @@ def normalize(state: dict[str, Any]) -> dict[str, Any]:
     )
     for key in ("web", "spa", "publicClient"):
         application[key]["redirectUris"] = sorted(application[key]["redirectUris"])
+    if "redirectUriSettings" in application["web"]:
+        application["web"]["redirectUriSettings"] = sorted(
+            application["web"]["redirectUriSettings"], key=b.canonical
+        )
     principal = state["service_principal"]
     for key in ("appRoles", "oauth2PermissionScopes"):
         principal[key] = canonical_definitions(principal[key])
@@ -162,11 +166,26 @@ def application(value: Any) -> None:
         b.exact(
             value[kind],
             {"redirectUris"},
-            {"homePageUrl", "logoutUrl", "implicitGrantSettings"}
+            {"homePageUrl", "logoutUrl", "implicitGrantSettings", "redirectUriSettings"}
             if kind == "web"
             else set(),
         )
         string_list(value[kind]["redirectUris"])
+        # Graph returns each web redirect URI again with its index; the
+        # URIs must be the same set as redirectUris.
+        if "redirectUriSettings" in value[kind]:
+            settings = value[kind]["redirectUriSettings"]
+            if not isinstance(settings, list) or len(settings) > 1000:
+                raise b.BaselineError("EXTERNAL_STATE_SCHEMA")
+            for setting in settings:
+                b.exact(setting, {"uri"}, {"index"})
+                b.text(setting["uri"])
+                if setting.get("index") is not None:
+                    b.integer(setting["index"], 0, 1000000)
+            if sorted(setting["uri"] for setting in settings) != sorted(
+                value[kind]["redirectUris"]
+            ):
+                raise b.BaselineError("EXTERNAL_STATE_SCHEMA")
         for key in ("homePageUrl", "logoutUrl"):
             if value[kind].get(key) is not None:
                 b.text(value[kind][key])
