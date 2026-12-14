@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   contract-and-web:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNNER_LABEL || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v7
 
@@ -49,7 +49,7 @@ jobs:
         run: npm test --prefix apps/web
 
   python:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNNER_LABEL || 'ubuntu-latest' }}
     strategy:
       matrix:
         project: [services/api, services/ingest, eval]
@@ -83,7 +83,7 @@ jobs:
   # deterministic model, the local search and Azurite. Each test also
   # runs axe for WCAG 2.1 A and AA.
   e2e:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNNER_LABEL || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v7
 
