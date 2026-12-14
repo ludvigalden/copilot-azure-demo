@@ -3595,3 +3595,49 @@ def test_http_failure_detail_names_status_and_path_only(monkeypatch):
     assert raised.value.detail == (
         "HTTP 404 from management.azure.com .../authConfigs/current"
     )
+
+
+def builtin_rai_policy(h, name="Microsoft.DefaultV2"):
+    """Point both live model deployments at a built-in content filter."""
+    target = h["targets"]["staging"]
+    for path, response in h["responses"].items():
+        if path.startswith(target["ai_resource_id"] + "/deployments/") and (
+            "raiPolicyName" in response.get("properties", {})
+        ):
+            response["properties"]["raiPolicyName"] = name
+    h["responses"].pop(target["ai_resource_id"] + "/raiPolicies/default")
+
+
+def test_actual_capture_records_a_builtin_rai_policy_by_name(prospective_route):
+    """Built-in policies are no account children (ARM 404s); none is fetched."""
+    h = prospective_route
+    builtin_rai_policy(h)
+    captured = b.AzureCapture(b.Deadline(2400, lambda: 0)).capture(
+        h["targets"]["staging"]
+    )
+    for role in ("chat", "embedding"):
+        assert captured["external_state"]["rai"][role] == {
+            "name": "Microsoft.DefaultV2",
+            "properties": {"type": "SystemManaged", "builtIn": True},
+        }
+    assert not any("/raiPolicies/" in url for url in h["events"])
+
+
+def test_builtin_rai_shape_is_exact():
+    state = {"name": "Microsoft.DefaultV2", "properties": {"type": "SystemManaged"}}
+    with pytest.raises(b.BaselineError, match="^EXTERNAL_STATE_SCHEMA$"):
+        external_state_validate_rai(state)
+    custom = {
+        "name": "custom",
+        "properties": {"type": "SystemManaged", "builtIn": True},
+    }
+    with pytest.raises(b.BaselineError):
+        external_state_validate_rai(custom)
+
+
+def external_state_validate_rai(policy):
+    import external_state
+
+    state = observable_external(af.API_CLIENT)
+    state["rai"] = {"chat": policy, "embedding": policy}
+    external_state.validate(state)

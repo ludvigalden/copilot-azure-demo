@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import urllib.parse
 from collections.abc import Callable
 from typing import Any
@@ -21,6 +22,15 @@ APPLICATION_FIELDS = (
     "publicClient",
     "isFallbackPublicClient",
 )
+# Microsoft's built-in content filter policies (Microsoft.Default,
+# Microsoft.DefaultV2). They are not children of the AI account, so ARM
+# answers 404 for them there; Microsoft owns and versions their content.
+# What this tenant controls is which policy a deployment names, which the
+# model deployment's raiPolicyName carries, so a built-in policy is
+# recorded by that name alone. A custom policy is always read in full.
+BUILTIN_RAI = re.compile(r"Microsoft\.[A-Za-z0-9]+")
+BUILTIN_RAI_PROPERTIES = {"type": "SystemManaged", "builtIn": True}
+
 SP_FIELDS = (
     "id",
     "appId",
@@ -103,9 +113,10 @@ def normalize(state: dict[str, Any]) -> dict[str, Any]:
     for key in ("grants", "assignments"):
         state[key] = sorted(state[key], key=b.canonical)
     for policy in state["rai"].values():
-        policy["properties"]["contentFilters"] = sorted(
-            policy["properties"]["contentFilters"], key=b.canonical
-        )
+        if "contentFilters" in policy["properties"]:
+            policy["properties"]["contentFilters"] = sorted(
+                policy["properties"]["contentFilters"], key=b.canonical
+            )
     return state
 
 
@@ -257,6 +268,10 @@ def validate(state: Any) -> None:
         b.exact(policy, {"name", "properties"})
         b.identifier(policy["name"])
         properties = policy["properties"]
+        if BUILTIN_RAI.fullmatch(policy["name"]):
+            if properties != BUILTIN_RAI_PROPERTIES:
+                raise b.BaselineError("EXTERNAL_STATE_SCHEMA")
+            continue
         b.exact(
             properties,
             {"mode", "basePolicyName", "type", "contentFilters", "customBlocklists"},
@@ -401,6 +416,9 @@ def capture(
     rai = {}
     for role, model in models.items():
         name = b.identifier(model["properties"].get("raiPolicyName"))
+        if BUILTIN_RAI.fullmatch(name):
+            rai[role] = {"name": name, "properties": dict(BUILTIN_RAI_PROPERTIES)}
+            continue
         response = get(
             f"https://management.azure.com{target['ai_resource_id']}/raiPolicies/{name}?api-version=2024-10-01"
         )
