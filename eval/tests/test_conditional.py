@@ -1958,6 +1958,7 @@ def test_authority_root_assignment_is_not_a_supported_scope(kind):
         ("storage_type", "AUTHORITY_RESOURCE_BINDING"),
         ("storage_unknown", "UNSUPPORTED_SCHEMA"),
         ("shared_keys", "TICKETS_POLICY_UNSUPPORTED"),
+        ("ipv6_rule", "TICKETS_POLICY_UNSUPPORTED"),
         ("uami_client", "AUTHORITY_WORKLOAD_BINDING"),
         ("uami_principal", "AUTHORITY_WORKLOAD_BINDING"),
         ("uami_tenant", "AUTHORITY_WORKLOAD_BINDING"),
@@ -1968,7 +1969,7 @@ def test_authority_root_assignment_is_not_a_supported_scope(kind):
         ("federation_malformed_subject", "INVALID_IDENTITY"),
         ("federation_empty", "AUTHORITY_FEDERATION_BINDING"),
         ("search_tenant", "INDEX_VECTORIZER_AUTHORITY_UNOBSERVABLE"),
-        ("search_missing", "UNSUPPORTED_SCHEMA"),
+        ("search_identity_half_none", "UNSUPPORTED_SCHEMA"),
         ("role_condition", "AUTHORITY_CONDITION_UNSUPPORTED"),
         ("role_unknown", "UNSUPPORTED_SCHEMA"),
         ("pim", "AUTHORITY_PIM_UNSUPPORTED"),
@@ -2003,6 +2004,8 @@ def test_authority_actual_binding_rejection(prospective_route, fault, error):
         tickets["properties"]["unknownAuthorization"] = True
     elif fault == "shared_keys":
         tickets["properties"]["allowSharedKeyAccess"] = True
+    elif fault == "ipv6_rule":
+        tickets["properties"]["networkAcls"]["ipv6Rules"] = [{"value": "2001:db8::/32"}]
     elif fault.startswith("uami_"):
         key = {
             "uami_client": "clientId",
@@ -2026,8 +2029,11 @@ def test_authority_actual_binding_rejection(prospective_route, fault, error):
         federation["value"] = []
     elif fault == "search_tenant":
         responses[target["search_resource_id"]]["identity"]["tenantId"] = af.RESOURCE
-    elif fault == "search_missing":
-        del responses[target["search_resource_id"]]["identity"]
+    elif fault == "search_identity_half_none":
+        responses[target["search_resource_id"]]["identity"] = {
+            "type": "None",
+            "principalId": af.SEARCH,
+        }
     elif fault == "role_condition":
         assignment["properties"]["condition"] = "canary"
     elif fault == "role_unknown":
@@ -3595,3 +3601,161 @@ def test_http_failure_detail_names_status_and_path_only(monkeypatch):
     assert raised.value.detail == (
         "HTTP 404 from management.azure.com .../authConfigs/current"
     )
+
+
+def builtin_rai_policy(h, name="Microsoft.DefaultV2"):
+    """Point both live model deployments at a built-in content filter."""
+    target = h["targets"]["staging"]
+    for path, response in h["responses"].items():
+        if path.startswith(target["ai_resource_id"] + "/deployments/") and (
+            "raiPolicyName" in response.get("properties", {})
+        ):
+            response["properties"]["raiPolicyName"] = name
+    h["responses"].pop(target["ai_resource_id"] + "/raiPolicies/default")
+
+
+def test_actual_capture_records_a_builtin_rai_policy_by_name(prospective_route):
+    """Built-in policies are no account children (ARM 404s); none is fetched."""
+    h = prospective_route
+    builtin_rai_policy(h)
+    captured = b.AzureCapture(b.Deadline(2400, lambda: 0)).capture(
+        h["targets"]["staging"]
+    )
+    for role in ("chat", "embedding"):
+        assert captured["external_state"]["rai"][role] == {
+            "name": "Microsoft.DefaultV2",
+            "properties": {"type": "SystemManaged", "builtIn": True},
+        }
+    assert not any("/raiPolicies/" in url for url in h["events"])
+
+
+def test_builtin_rai_shape_is_exact():
+    state = {"name": "Microsoft.DefaultV2", "properties": {"type": "SystemManaged"}}
+    with pytest.raises(b.BaselineError, match="^EXTERNAL_STATE_SCHEMA$"):
+        external_state_validate_rai(state)
+    custom = {
+        "name": "custom",
+        "properties": {"type": "SystemManaged", "builtIn": True},
+    }
+    with pytest.raises(b.BaselineError):
+        external_state_validate_rai(custom)
+
+
+def external_state_validate_rai(policy):
+    import external_state
+
+    state = observable_external(af.API_CLIENT)
+    state["rai"] = {"chat": policy, "embedding": policy}
+    external_state.validate(state)
+
+
+def test_web_redirect_uri_settings_must_repeat_the_redirect_uris():
+    """Graph repeats each web redirect URI with its index; the sets must agree."""
+    import external_state
+
+    state = observable_external(af.API_CLIENT)
+    web = state["application"]["web"]
+    web["redirectUris"] = ["https://b.example/", "https://a.example/"]
+    web["redirectUriSettings"] = [
+        {"uri": "https://a.example/", "index": None},
+        {"uri": "https://b.example/", "index": 1},
+    ]
+    external_state.validate(state)
+    normalized = external_state.normalize(copy.deepcopy(state))
+    assert normalized["application"]["web"]["redirectUris"] == [
+        "https://a.example/",
+        "https://b.example/",
+    ]
+    web["redirectUriSettings"] = [{"uri": "https://c.example/", "index": None}]
+    with pytest.raises(b.BaselineError, match="^EXTERNAL_STATE_SCHEMA$"):
+        external_state.validate(state)
+    web["redirectUriSettings"] = [{"uri": "https://a.example/", "extra": 1}]
+    with pytest.raises(b.BaselineError):
+        external_state.validate(state)
+
+
+def test_authority_actual_empty_ipv6_rules_are_no_rules(prospective_route):
+    """Storage now lists ipv6Rules beside ipRules; an empty list allows all."""
+    h = prospective_route
+    tickets = h["responses"][h["targets"]["staging"]["tickets_resource_id"]]
+    tickets["properties"]["networkAcls"]["ipv6Rules"] = []
+    captured = b.AzureCapture(b.Deadline(2400, lambda: 0)).capture(
+        h["targets"]["staging"]
+    )
+    assert captured["authority"]
+
+
+@pytest.mark.parametrize("identity", ["absent", None, {"type": "None"}])
+def test_authority_actual_keyless_search_has_no_search_principal(
+    prospective_route, identity
+):
+    """A keyed vectorizer needs no search identity; none is required or read."""
+    h = prospective_route
+    target = h["targets"]["staging"]
+    search = h["responses"][target["search_resource_id"]]
+    if identity == "absent":
+        del search["identity"]
+    else:
+        search["identity"] = identity
+    keyed_vectorizer(h)
+    captured = b.AzureCapture(b.Deadline(2400, lambda: 0)).capture(target)
+    authority = captured["authority"]
+    assert authority["searchIdentity"] is None
+    assert af.SEARCH not in {m["principalId"] for m in authority["memberships"]}
+    assert af.SEARCH not in {o["principalId"] for o in authority["arm"]["effective"]}
+    assert not any(
+        o["operation"].endswith("/embeddings/action")
+        for o in authority["arm"]["effective"]
+    )
+
+
+def keyed_vectorizer(h):
+    """The live shape: the service redacts the vectorizer's account key."""
+    for item in h["definition"]["vectorSearch"]["vectorizers"]:
+        item["azureOpenAIParameters"]["apiKey"] = "<redacted>"
+
+
+@pytest.mark.parametrize("vectorizer", ["identity", "none", "absent"])
+def test_actual_keyless_search_requires_a_keyed_vectorizer(
+    prospective_route, vectorizer
+):
+    """Without a search principal nothing else could authorize embeddings."""
+    h = prospective_route
+    target = h["targets"]["staging"]
+    del h["responses"][target["search_resource_id"]]["identity"]
+    vectorizers = h["definition"]["vectorSearch"]["vectorizers"]
+    if vectorizer == "identity":
+        vectorizers[0]["azureOpenAIParameters"]["authIdentity"] = "system"
+    elif vectorizer == "absent":
+        vectorizers.clear()
+        for profile in h["definition"]["vectorSearch"]["profiles"]:
+            profile.pop("vectorizer", None)
+    with pytest.raises(
+        b.BaselineError, match="^INDEX_VECTORIZER_AUTHORITY_UNOBSERVABLE$"
+    ):
+        b.AzureCapture(b.Deadline(2400, lambda: 0)).capture(target)
+
+
+def test_a_missing_workload_principal_refuses_as_a_baseline_error(prospective_route):
+    """Only the search principal may be None; a missing workload is refused."""
+    import authority_state
+
+    h = prospective_route
+    target = h["targets"]["staging"]
+    captured = b.AzureCapture(b.Deadline(2400, lambda: 0)).capture(target)
+    captured["authority"]["workload"]["principal"] = None
+    with pytest.raises(b.BaselineError):
+        authority_state.validate(
+            captured["authority"],
+            target,
+            captured["app"],
+            captured["external_state"],
+        )
+    captured["authority"]["api"] = None
+    with pytest.raises(b.BaselineError):
+        authority_state.validate(
+            captured["authority"],
+            target,
+            captured["app"],
+            captured["external_state"],
+        )
