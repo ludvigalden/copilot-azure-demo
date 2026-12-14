@@ -23,7 +23,7 @@ env:
 
 jobs:
   pack:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNNER_LABEL || 'ubuntu-latest' }}
     outputs:
       solution_version: ${{ steps.version.outputs.solution_version }}
     steps:
@@ -71,7 +71,7 @@ jobs:
     # keeps the caller's event, so a release push to main passes and
     # a pull request never does.
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNNER_LABEL || 'ubuntu-latest' }}
     environment: staging
     permissions:
       contents: read

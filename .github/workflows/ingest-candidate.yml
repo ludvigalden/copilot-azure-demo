@@ -23,7 +23,7 @@ permissions:
 
 jobs:
   validate-kb:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNNER_LABEL || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v7
 
@@ -48,7 +48,7 @@ jobs:
     if: >-
       github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && (inputs.release_candidate ||
       github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNNER_LABEL || 'ubuntu-latest' }}
     environment: staging
     permissions:
       contents: read
@@ -128,7 +128,7 @@ jobs:
     if: >-
       github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && (inputs.release_candidate ||
       github.event_name == 'schedule') && !github.event.act
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNNER_LABEL || 'ubuntu-latest' }}
     environment: staging
     permissions:
       contents: read
@@ -195,7 +195,7 @@ jobs:
   scheduled-eval:
     needs: staging-check
     if: github.event_name == 'schedule' && github.ref == 'refs/heads/main' && !github.event.act
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNNER_LABEL || 'ubuntu-latest' }}
     # 3600s evaluation deadline (60 min) plus checkout, uv sync, az login
     # and post-run artifact upload.
     timeout-minutes: 65
@@ -239,7 +239,7 @@ jobs:
   push:
     needs: [validate-kb, push-staging, scheduled-eval]
     if: github.event_name == 'schedule' && github.ref == 'refs/heads/main' && !github.event.act
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNNER_LABEL || 'ubuntu-latest' }}
     environment:
       name: demo
       url: https://${{ env.PUBLIC_HOSTNAME }}/

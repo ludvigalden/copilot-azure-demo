@@ -29,7 +29,7 @@ jobs:
   # real resources.
   static-checks:
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNNER_LABEL || 'ubuntu-latest' }}
     permissions:
       contents: read
     defaults:
@@ -58,7 +58,7 @@ jobs:
     if: >-
       github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && (inputs.release_candidate ||
       github.event_name == 'workflow_dispatch')
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNNER_LABEL || 'ubuntu-latest' }}
     environment: staging
     permissions:
       contents: read
@@ -188,7 +188,7 @@ jobs:
     if: >-
       github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && (inputs.release_candidate ||
       github.event_name == 'workflow_dispatch') && !github.event.act
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNNER_LABEL || 'ubuntu-latest' }}
     environment:
       name: demo
       url: https://${{ env.PUBLIC_HOSTNAME }}/

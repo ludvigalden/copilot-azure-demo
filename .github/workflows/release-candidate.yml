@@ -17,7 +17,7 @@ jobs:
   # touching only workflow files deploys nothing by itself; the same
   # push runs validation regardless.
   changes:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNNER_LABEL || 'ubuntu-latest' }}
     outputs:
       app: ${{ steps.filter.outputs.app }}
       kb: ${{ steps.filter.outputs.kb }}
@@ -161,7 +161,7 @@ jobs:
       github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && !github.event.act &&
       needs.validate.result == 'success' && needs.app-release.result == 'success' &&
       needs.changes.outputs.app == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNNER_LABEL || 'ubuntu-latest' }}
     # 3600s evaluation deadline (60 min) plus checkout, uv sync, az login
     # and post-run artifact upload.
     timeout-minutes: 65
@@ -211,7 +211,7 @@ jobs:
     if: >-
       always() && !failure() && !cancelled() &&
       needs.app-release.result == 'success' && needs.release-eval.result == 'success'
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNNER_LABEL || 'ubuntu-latest' }}
     permissions:
       contents: read
     steps:
@@ -260,7 +260,7 @@ jobs:
       always() && !failure() && !cancelled() &&
       github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && !github.event.act &&
       needs.release-summary.result == 'success'
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNNER_LABEL || 'ubuntu-latest' }}
     permissions:
       contents: read
       actions: read
@@ -354,7 +354,7 @@ jobs:
       always() && !failure() && !cancelled() &&
       github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && !github.event.act &&
       needs.release-summary.result == 'success' && needs.approval-capture.result == 'success'
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNNER_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 65
     environment: demo
     permissions:
