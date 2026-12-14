@@ -1958,6 +1958,7 @@ def test_authority_root_assignment_is_not_a_supported_scope(kind):
         ("storage_type", "AUTHORITY_RESOURCE_BINDING"),
         ("storage_unknown", "UNSUPPORTED_SCHEMA"),
         ("shared_keys", "TICKETS_POLICY_UNSUPPORTED"),
+        ("ipv6_rule", "TICKETS_POLICY_UNSUPPORTED"),
         ("uami_client", "AUTHORITY_WORKLOAD_BINDING"),
         ("uami_principal", "AUTHORITY_WORKLOAD_BINDING"),
         ("uami_tenant", "AUTHORITY_WORKLOAD_BINDING"),
@@ -2003,6 +2004,8 @@ def test_authority_actual_binding_rejection(prospective_route, fault, error):
         tickets["properties"]["unknownAuthorization"] = True
     elif fault == "shared_keys":
         tickets["properties"]["allowSharedKeyAccess"] = True
+    elif fault == "ipv6_rule":
+        tickets["properties"]["networkAcls"]["ipv6Rules"] = [{"value": "2001:db8::/32"}]
     elif fault.startswith("uami_"):
         key = {
             "uami_client": "clientId",
@@ -3666,3 +3669,14 @@ def test_web_redirect_uri_settings_must_repeat_the_redirect_uris():
     web["redirectUriSettings"] = [{"uri": "https://a.example/", "extra": 1}]
     with pytest.raises(b.BaselineError):
         external_state.validate(state)
+
+
+def test_authority_actual_empty_ipv6_rules_are_no_rules(prospective_route):
+    """Storage now lists ipv6Rules beside ipRules; an empty list allows all."""
+    h = prospective_route
+    tickets = h["responses"][h["targets"]["staging"]["tickets_resource_id"]]
+    tickets["properties"]["networkAcls"]["ipv6Rules"] = []
+    captured = b.AzureCapture(b.Deadline(2400, lambda: 0)).capture(
+        h["targets"]["staging"]
+    )
+    assert captured["authority"]

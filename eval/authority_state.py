@@ -1044,14 +1044,19 @@ def capture(
     b.exact(
         network,
         {"defaultAction", "bypass", "ipRules", "virtualNetworkRules"},
-        {"resourceAccessRules"},
+        {"resourceAccessRules", "ipv6Rules"},
     )
     if (
         props["publicNetworkAccess"] != "Enabled"
         or network["defaultAction"] != "Allow"
         or any(
             network.get(k)
-            for k in ("ipRules", "virtualNetworkRules", "resourceAccessRules")
+            for k in (
+                "ipRules",
+                "ipv6Rules",
+                "virtualNetworkRules",
+                "resourceAccessRules",
+            )
         )
     ):
         fail("TICKETS_POLICY_UNSUPPORTED")
@@ -1310,7 +1315,7 @@ def validate_details(
     b.exact(
         network,
         {"defaultAction", "bypass", "ipRules", "virtualNetworkRules"},
-        {"resourceAccessRules"},
+        {"resourceAccessRules", "ipv6Rules"},
     )
     if (
         policy["allowSharedKeyAccess"] is not False
@@ -1321,7 +1326,12 @@ def validate_details(
         or network["bypass"] not in ("None", "AzureServices")
         or any(
             network.get(k)
-            for k in ("ipRules", "virtualNetworkRules", "resourceAccessRules")
+            for k in (
+                "ipRules",
+                "ipv6Rules",
+                "virtualNetworkRules",
+                "resourceAccessRules",
+            )
         )
     ):
         fail("TICKETS_POLICY_UNSUPPORTED")
