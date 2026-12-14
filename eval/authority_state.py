@@ -588,10 +588,27 @@ def permits(permissions: list[dict[str, Any]], operation: str, data: bool) -> bo
     )
 
 
+def keyless_search(identity: Any) -> bool:
+    """A search service with no managed identity: ARM omits it or says None."""
+    if identity is None:
+        return True
+    return (
+        isinstance(identity, dict)
+        and identity.get("type") == "None"
+        and set(identity) <= {"type", "principalId", "tenantId"}
+        and identity.get("principalId") is None
+        and identity.get("tenantId") is None
+    )
+
+
 def required_operations(
-    target: dict[str, Any], workload: str, search: str
+    target: dict[str, Any], workload: str, search: str | None
 ) -> list[dict[str, Any]]:
-    return [
+    # A search service without a managed identity calls the embedding
+    # deployment with the account key (the index projection records that
+    # keyed credential shape), so there is no search principal whose
+    # authority to require.
+    operations = [
         {
             "principalId": workload,
             "scope": target["search_resource_id"] + "/indexes/" + target["index_name"],
@@ -628,6 +645,7 @@ def required_operations(
             "data": True,
         },
     ]
+    return [o for o in operations if o["principalId"] is not None]
 
 
 def effective(
@@ -1125,22 +1143,25 @@ def capture(
     if not any(c["subject"] == uami["principalId"] for c in federation):
         fail("AUTHORITY_FEDERATION_BINDING")
     identity_state = search.get("identity")
-    b.exact(identity_state, {"type", "principalId", "tenantId"})
-    if (
-        identity_state["type"] != "SystemAssigned"
-        or identity_state["tenantId"] != tenant
-    ):
-        fail("INDEX_VECTORIZER_AUTHORITY_UNOBSERVABLE")
-    search_principal = obs.principal(
-        identity_state["principalId"], tenant, "ManagedIdentity"
-    )
-    if search_principal["id"] in (workload["id"], api["id"]):
-        fail("AUTHORITY_PRINCIPAL_BINDING")
+    search_principal = None
+    if not keyless_search(identity_state):
+        b.exact(identity_state, {"type", "principalId", "tenantId"})
+        if (
+            identity_state["type"] != "SystemAssigned"
+            or identity_state["tenantId"] != tenant
+        ):
+            fail("INDEX_VECTORIZER_AUTHORITY_UNOBSERVABLE")
+        search_principal = obs.principal(
+            identity_state["principalId"], tenant, "ManagedIdentity"
+        )
+        if search_principal["id"] in (workload["id"], api["id"]):
+            fail("AUTHORITY_PRINCIPAL_BINDING")
+    search_id = search_principal["id"] if search_principal else None
     chain = ancestry(obs, target)
     scopes = resource_scopes(target, chain)
     subjects = {}
     groups = []
-    for principal in (workload["id"], search_principal["id"]):
+    for principal in [p for p in (workload["id"], search_id) if p]:
         observed = memberships(obs, principal)
         subjects[principal] = [g["id"] for g in observed]
         groups.append({"principalId": principal, "groups": observed})
@@ -1170,14 +1191,17 @@ def capture(
         "memberships": ordered(groups),
         "arm": arm_authority(obs, scopes, subjects),
         "graph": graph_authority(
-            obs, [api["id"], workload["id"], search_principal["id"]], external, tenant
+            obs,
+            [p for p in (api["id"], workload["id"], search_id) if p],
+            external,
+            tenant,
         ),
     }
     result["arm"]["effective"] = effective(
         result["arm"],
         subjects,
         scopes,
-        required_operations(target, workload["id"], search_principal["id"]),
+        required_operations(target, workload["id"], search_id),
     )
     validate(result, target, app, external)
     return result
@@ -1216,7 +1240,9 @@ def validate(
         (value["workload"]["principal"], "ManagedIdentity"),
         (value["searchIdentity"], "ManagedIdentity"),
     ):
-        validate_principal(principal, target["tenant_id"], kind)
+        # A keyless search service has no principal (keyless_search).
+        if principal is not None or kind != "ManagedIdentity":
+            validate_principal(principal, target["tenant_id"], kind)
     if (
         value["api"]["id"] != external["service_principal"]["id"]
         or value["api"]["appId"] != app["effective_environment"]["AzureAd__ClientId"]
@@ -1274,10 +1300,12 @@ def validate_details(
     tenant = target["tenant_id"]
     workload = value["workload"]["principal"]
     api, search = value["api"], value["searchIdentity"]
-    principals = [api["id"], workload["id"], search["id"]]
+    present = [p for p in (api, workload, search) if p is not None]
+    principals = [p["id"] for p in present]
+    search_id = search["id"] if search is not None else None
     if (
-        len(set(principals)) != 3
-        or len({api["appId"], workload["appId"], search["appId"]}) != 3
+        len(set(principals)) != len(present)
+        or len({p["appId"] for p in present}) != len(present)
         or api["appOwnerOrganizationId"] != tenant
     ):
         fail("AUTHORITY_PRINCIPAL_BINDING")
@@ -1367,7 +1395,7 @@ def validate_details(
     records(value["memberships"], {"principalId", "groups"}, "principalId")
     subjects = {}
     for membership in value["memberships"]:
-        if membership["principalId"] not in (workload["id"], search["id"]):
+        if membership["principalId"] not in (workload["id"], search_id):
             fail("AUTHORITY_MEMBERSHIP_BINDING")
         groups = membership["groups"]
         records(
@@ -1390,7 +1418,7 @@ def validate_details(
             ):
                 fail("AUTHORITY_MEMBERSHIP_UNSUPPORTED")
         subjects[membership["principalId"]] = [g["id"] for g in groups]
-    if set(subjects) != {workload["id"], search["id"]}:
+    if set(subjects) != {p for p in (workload["id"], search_id) if p}:
         fail("AUTHORITY_MEMBERSHIP_BINDING")
     arm, scopes = value["arm"], value["scopes"]
     for key, fields in (
@@ -1526,7 +1554,7 @@ def validate_details(
     if pairs != expected_pairs:
         fail("AUTHORITY_INVENTORY_BINDING")
     if arm["effective"] != effective(
-        arm, subjects, scopes, required_operations(target, workload["id"], search["id"])
+        arm, subjects, scopes, required_operations(target, workload["id"], search_id)
     ):
         fail("AUTHORITY_EFFECTIVE_BINDING")
     graph = value["graph"]

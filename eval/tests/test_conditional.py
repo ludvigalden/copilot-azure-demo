@@ -1969,7 +1969,7 @@ def test_authority_root_assignment_is_not_a_supported_scope(kind):
         ("federation_malformed_subject", "INVALID_IDENTITY"),
         ("federation_empty", "AUTHORITY_FEDERATION_BINDING"),
         ("search_tenant", "INDEX_VECTORIZER_AUTHORITY_UNOBSERVABLE"),
-        ("search_missing", "UNSUPPORTED_SCHEMA"),
+        ("search_identity_half_none", "UNSUPPORTED_SCHEMA"),
         ("role_condition", "AUTHORITY_CONDITION_UNSUPPORTED"),
         ("role_unknown", "UNSUPPORTED_SCHEMA"),
         ("pim", "AUTHORITY_PIM_UNSUPPORTED"),
@@ -2029,8 +2029,11 @@ def test_authority_actual_binding_rejection(prospective_route, fault, error):
         federation["value"] = []
     elif fault == "search_tenant":
         responses[target["search_resource_id"]]["identity"]["tenantId"] = af.RESOURCE
-    elif fault == "search_missing":
-        del responses[target["search_resource_id"]]["identity"]
+    elif fault == "search_identity_half_none":
+        responses[target["search_resource_id"]]["identity"] = {
+            "type": "None",
+            "principalId": af.SEARCH,
+        }
     elif fault == "role_condition":
         assignment["properties"]["condition"] = "canary"
     elif fault == "role_unknown":
@@ -3680,3 +3683,26 @@ def test_authority_actual_empty_ipv6_rules_are_no_rules(prospective_route):
         h["targets"]["staging"]
     )
     assert captured["authority"]
+
+
+@pytest.mark.parametrize("identity", ["absent", None, {"type": "None"}])
+def test_authority_actual_keyless_search_has_no_search_principal(
+    prospective_route, identity
+):
+    """A keyed vectorizer needs no search identity; none is required or read."""
+    h = prospective_route
+    target = h["targets"]["staging"]
+    search = h["responses"][target["search_resource_id"]]
+    if identity == "absent":
+        del search["identity"]
+    else:
+        search["identity"] = identity
+    captured = b.AzureCapture(b.Deadline(2400, lambda: 0)).capture(target)
+    authority = captured["authority"]
+    assert authority["searchIdentity"] is None
+    assert af.SEARCH not in {m["principalId"] for m in authority["memberships"]}
+    assert af.SEARCH not in {o["principalId"] for o in authority["arm"]["effective"]}
+    assert not any(
+        o["operation"].endswith("/embeddings/action")
+        for o in authority["arm"]["effective"]
+    )
