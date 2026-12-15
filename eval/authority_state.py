@@ -722,9 +722,19 @@ def arm_authority(
             "roleAssignmentScheduleInstances",
             "roleEligibilityScheduleInstances",
         ):
-            records = obs.collection(
-                root + schedule + "?api-version=2020-10-01&$filter=atScope()"
-            )
+            try:
+                records = obs.collection(
+                    root + schedule + "?api-version=2020-10-01&$filter=atScope()"
+                )
+            except b.BaselineError as error:
+                # Without Microsoft Entra ID P2 the tenant cannot hold PIM
+                # schedules, and ARM answers this one code for the read. Any
+                # other refusal stays a refusal.
+                if str(error) != "AUTHORITY_READ_DENIED" or (
+                    "(AadPremiumLicenseRequired)" not in getattr(error, "detail", "")
+                ):
+                    raise
+                records = []
             if records:
                 fail("AUTHORITY_PIM_UNSUPPORTED")
             inventories.append({"scope": scope, "kind": schedule, "ids": []})
