@@ -3859,3 +3859,64 @@ def test_bootstrap_plans_the_authority_reader_by_default():
     script = (BOOTSTRAP.parents[3] / "scripts/apply-authority-reader.sh").read_text()
     assert "authority_reader=true" in script
     assert "create azurerm_role_definition.cd_authority_reader[0]" in script
+
+
+@pytest.mark.parametrize(
+    ("body", "watched", "approval_job"),
+    [
+        ("ingest-candidate.yml", "push", "ingest / push"),
+        (
+            "release-candidate.yml",
+            "conditional-production",
+            "release / conditional-production",
+        ),
+    ],
+)
+def test_an_unapproved_run_expires_with_its_evidence(body, watched, approval_job):
+    """The expiry job reads the evidence's own expiry and frees the lease."""
+    import yaml
+
+    document = yaml.safe_load(
+        (approval_proof.ROOT / ".github/workflows" / body).read_text()
+    )
+    jobs = document["jobs"]
+    expire = jobs["expire-unapproved"]
+    # It watches the approval without being one: no environment, no upload.
+    assert "environment" not in expire
+    assert expire["permissions"] == {"contents": "read", "actions": "write"}
+    assert expire["if"] == jobs[watched]["if"]
+    steps = expire["steps"]
+    assert not any("upload-artifact" in step.get("uses", "") for step in steps)
+    script = "\n".join(step.get("run", "") for step in steps)
+    # gate.py reads the timestamps from document["release_evidence"].
+    gate_source = (approval_proof.ROOT / "eval/gate.py").read_text()
+    assert 'document.get("release_evidence")' in gate_source
+    assert "jq -er .release_evidence.expires_at evidence/evaluation.json" in script
+    assert f'select(.name == "{approval_job}")' in script
+    assert "actions/runs/$GITHUB_RUN_ID/cancel" in script
+    # The evidence it reads must come from an artifact the same run uploaded.
+    artifact = steps[0]["with"]["name"]
+    uploads = [
+        step["with"]["name"]
+        for job in jobs.values()
+        for step in job.get("steps", [])
+        if "upload-artifact" in step.get("uses", "")
+    ]
+    assert artifact in uploads
+    assert expire["timeout-minutes"] * 60 >= 7200
+
+
+def test_the_release_entrypoint_lets_only_the_expiry_job_cancel():
+    import yaml
+
+    release = yaml.safe_load(
+        (approval_proof.ROOT / ".github/workflows/release.yml").read_text()
+    )
+    assert release["jobs"]["release"]["permissions"]["actions"] == "write"
+    body = yaml.safe_load((approval_proof.ROOT / approval_proof.BODY).read_text())
+    writers = [
+        name
+        for name, job in body["jobs"].items()
+        if (job.get("permissions") or {}).get("actions") == "write"
+    ]
+    assert writers == ["expire-unapproved"]

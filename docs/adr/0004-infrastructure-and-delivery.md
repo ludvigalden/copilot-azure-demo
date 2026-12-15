@@ -246,3 +246,26 @@ run before the app release that depends on it:
   read-only, with the same inputs, before the app reaches staging, and
   stops the release unless both plans are empty. A release therefore
   never reaches the approval capture against unapplied Terraform.
+
+## Amendment — 2026-12-15: an unapproved run frees the lease
+
+A production leg waits for the demo environment's approval while its run
+holds the shared-target lease, and the evaluation it applies expires two
+hours after it was made. A weekly Ingest run waited about 13 hours,
+blocked every Infra and Release run, and then failed its freshness
+recheck without writing anything.
+
+An `expire-unapproved` job now runs beside each waiting production leg
+(Ingest's `push` and the release's `conditional-production`). It reads
+the evaluation's own `release_evidence.expires_at` and, two minutes
+before it, cancels the run if the production leg has not started, which
+frees the lease. It ends at once when the leg starts, carries no
+environment and uploads nothing, so the release's approval proof (one
+`demo` job, one review owner) is unchanged. The approval itself is
+unchanged: approving in time starts the leg as before. A release
+approved after the expiry can no longer take the bounded refresh
+described above, because the run is cancelled first; a new release
+replaces it.
+
+A hand-started Ingest can also fill production (`fill_production`),
+behind the same approval.

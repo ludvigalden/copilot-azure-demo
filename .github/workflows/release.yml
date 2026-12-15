@@ -49,7 +49,9 @@ jobs:
          "authorize_refresh":true,"power_platform_mode":"dormant_non_writing"}
     permissions:
       contents: read
-      actions: read
+      # write only for expire-unapproved to cancel an unapproved run; every
+      # other job keeps its own read-only actions permission.
+      actions: write
       packages: write
       id-token: write
     secrets: inherit

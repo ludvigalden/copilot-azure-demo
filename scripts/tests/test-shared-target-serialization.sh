@@ -189,7 +189,13 @@ def level_of(name):
 for name in jobs:
     level_of(name)
 deepest = max(levels.values())
-stages = sorted(name for name, lvl in levels.items() if lvl == deepest)
+# expire-unapproved only watches the approval wait and cancels the run at
+# the evidence's expiry; it is not a promotion leg and has no environment.
+stages = sorted(
+    name
+    for name, lvl in levels.items()
+    if lvl == deepest and name != "expire-unapproved"
+)
 check(
     {"deploy-production", "infra-apply", "ingest-production", "pp-production"}
     <= set(stages),
