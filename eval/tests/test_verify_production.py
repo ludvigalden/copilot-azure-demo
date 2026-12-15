@@ -103,3 +103,17 @@ def test_a_health_that_never_answers_fails_after_every_try(tmp_path):
 def test_a_candidate_without_a_pinned_image_fails(tmp_path, image):
     result, _ = run(tmp_path, [revision()], image=image)
     assert result.returncode == 1
+
+
+def test_the_workflow_step_fails_when_the_script_fails():
+    """The step pipes through tee, so without pipefail a FAIL would pass green."""
+    text = (ROOT / ".github/workflows/verify-production.yml").read_text()
+    step = text.split("      - name: Production runs the approved image", 1)[1]
+    step = step.split("      - name:", 1)[0]
+    assert "set -o pipefail" in step
+    assert "| tee" in step
+
+
+def test_a_not_running_failure_names_the_states(tmp_path):
+    result, _ = run(tmp_path, [revision(state="Degraded")])
+    assert "states: Degraded" in result.stderr
