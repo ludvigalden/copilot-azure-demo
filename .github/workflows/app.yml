@@ -189,7 +189,8 @@ jobs:
           ready=false
           status=000
           for _ in $(seq 1 30); do
-            status="$(curl --silent --output /dev/null --write-out '%{http_code}' "$url")"
+            # A timeout or a refused connection is "not ready yet", not the end of the step.
+            status="$(curl --silent --max-time 10 --output /dev/null --write-out '%{http_code}' "$url")" || status=000
             if [ "$status" = "200" ]; then
               ready=true
               break

@@ -562,8 +562,10 @@ jobs:
             --resource-group "${PRODUCTION_PREFIX}-rg" --query properties.configuration.ingress.fqdn -o tsv)"
           ready=false
           for _ in $(seq 1 30); do
+            # A timeout or a refused connection is "not ready yet": under
+            # bash -e a bare failing curl would end the step on the first try.
             status="$(curl --silent --max-time 10 --output /dev/null --write-out '%{http_code}' \
-              "https://$fqdn/health")"
+              "https://$fqdn/health")" || status=000
             if [ "$status" = 200 ]; then
               ready=true
               break
