@@ -730,6 +730,7 @@ def arm_authority(
     normalized_scopes = {normalized_id(x) for x in scopes}
     inventories = []
     known = subject_types(subjects)
+    first_listed: dict[str, str] = {}
     for scope in scopes:
         root = f"{ARM}{scope}/providers/Microsoft.Authorization/"
         for schedule in (
@@ -922,8 +923,20 @@ def arm_authority(
                     }
                 projection["id"] = identity
                 if identity in destination and destination[identity] != projection:
-                    fail("AUTHORITY_INVENTORY_DRIFT")
+                    earlier = destination[identity]
+                    differing = sorted(
+                        k
+                        for k in set(earlier) | set(projection)
+                        if earlier.get(k) != projection.get(k)
+                    )
+                    fail(
+                        "AUTHORITY_INVENTORY_DRIFT",
+                        f"{kind} first listed at {first_listed[identity]}, "
+                        f"again at {scope_kind(scope)}; differing fields: "
+                        + ", ".join(differing),
+                    )
                 destination[identity] = projection
+                first_listed.setdefault(identity, scope_kind(scope))
                 ids.append(identity)
             inventories.append({"scope": scope, "kind": kind, "ids": sorted(ids)})
     return {
