@@ -10,3 +10,10 @@ variable "prefix" {
 variable "github_repository" {
   type = string
 }
+
+# The owner who holds the state container's blob role; empty means the
+# principal applying. Set only by a plan that runs as another identity.
+variable "owner_principal_object_id" {
+  type    = string
+  default = null
+}
