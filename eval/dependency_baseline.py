@@ -1433,6 +1433,9 @@ class AzureCapture:
             return result
 
         app = app_projection(arm(target["app_resource_id"], "2026-07-01"))
+        # arm() has bound the id to the target ignoring letter case; Azure
+        # spells the resource group in its own case, the target in ours.
+        app["resource_id"] = target["app_resource_id"]
         search = arm(target["search_resource_id"], "2025-05-01")
         ai = arm(target["ai_resource_id"], "2024-10-01")
         search_endpoint = (

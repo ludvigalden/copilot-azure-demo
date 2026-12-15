@@ -4026,3 +4026,16 @@ def test_one_assignment_listed_everywhere_with_azures_spellings(
         if a["id"].endswith("/" + "abababab-abab-abab-abab-abababababab")
     ]
     assert [a["roleDefinitionId"] for a in ours] == [base]
+
+
+def test_the_app_resource_id_is_kept_in_the_targets_spelling(prospective_route):
+    """Azure may spell the resource group's name in its own case."""
+    h = prospective_route
+    target = h["targets"]["staging"]
+    head, group, tail = target["app_resource_id"].partition("/resourceGroups/")
+    name, _, rest = tail.partition("/")
+    spelled = head + group + name.upper() + "/" + rest
+    assert spelled != target["app_resource_id"]
+    h["responses"][target["app_resource_id"]]["id"] = spelled
+    captured = capture_authority_route(h)
+    assert captured["app"]["resource_id"] == target["app_resource_id"]
