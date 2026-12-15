@@ -115,17 +115,15 @@ terraform plan -input=false -detailed-exitcode "${VARS[@]}" \
 
 remove_elevation
 
-say "Checking the elevation is gone: reading role assignments at / must now be refused"
-for attempt in $(seq 1 40); do
-  if az role assignment list --scope "/" --assignee "$ME" --output none 2> /tmp/authority-reader-check.err; then
-    [ "$attempt" -lt 40 ] || die "role assignments at / are still readable by $ME after the removal"
-    sleep 15
-  elif grep -qiE "AuthorizationFailed|does not have authorization" /tmp/authority-reader-check.err; then
-    echo "Refused, as it should be: $ME holds no access at /."
+say "Checking the elevation is gone: the list at / must hold no assignment for $ME"
+for attempt in 1 2 3 4 5 6; do
+  LEFT="$(az role assignment list --scope "/" --assignee "$ME" --include-inherited --include-groups \
+    --query "length([?scope=='/'])" --output tsv)" || die "the check could not read the assignments at /"
+  if [ "$LEFT" = "0" ]; then
+    echo "No assignment for $ME at /."
     break
-  else
-    cat /tmp/authority-reader-check.err >&2
-    die "the check failed for another reason"
   fi
+  [ "$attempt" -lt 6 ] || die "$LEFT assignment(s) for $ME are still listed at / after the removal"
+  sleep 15
 done
 say "Done: the authority reader role exists and the elevation is removed."
