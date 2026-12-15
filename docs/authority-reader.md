@@ -10,9 +10,13 @@ scopes above them, and the capture refuses with
 
 `infra/terraform/bootstrap` declares a custom read-only role for those
 reads, `<prefix>-authority-reader`, assigned to the deployment identity
-at the tenant root management group. It is off by default
-(`authority_reader = false`) and is applied once, by hand, on the
-owner's decision.
+at the tenant root management group. The owner approved it on
+2026-12-15 ("narrow read-only: yes"), so `authority_reader` defaults to
+`true`: every bootstrap plan, including the daily `drift.yml` one,
+includes the role. Until it is applied, the drift run reports bootstrap
+as behind `main` and names the command; once it is applied, the role is
+neither drift nor planned for deletion. Only `authority_reader = false`
+plans its removal. It is applied once, by hand, by the owner.
 
 ## What the role allows
 
@@ -38,44 +42,35 @@ those resources; it cannot read the resources themselves.
 Only someone with Owner or User Access Administrator at the tenant root
 can create the role and assign it there. By default nobody has access
 at the root; a Global Administrator gets it by elevating, which assigns
-them User Access Administrator at scope `/`. Run this as the owner who
-applied the bootstrap root (the state container grants the applying
-user its blob role; anyone else's plan shows that grant changing, and
-the guard below stops on it), from the repository root, with the
-production name prefix in `PREFIX`:
+them User Access Administrator at scope `/`.
 
-```bash
-az rest --method post --url "/providers/Microsoft.Authorization/elevateAccess?api-version=2016-07-01"
-```
+`scripts/apply-authority-reader.sh` does the whole procedure from
+Azure Cloud Shell, as the owner who applied bootstrap, from a checkout
+pinned to one commit. Each step stops the script on an error, and the
+elevation is removed on every exit, including a failure in a later step:
 
-Sign out and in again so the new access is in your token, then plan,
-guard and apply:
+1. It checks the checkout is the commit named and clean, and that the
+   subscription holds the state resource group.
+2. It elevates the signed-in user and waits until the assignment at `/`
+   shows.
+3. It plans bootstrap with every variable given (`prefix`,
+   `github_repository`, the owner recorded in state, `authority_reader`),
+   refuses unless the plan creates exactly the role definition and its
+   assignment, and runs `scripts/plan-guard.py` over it.
+4. It applies exactly that plan, then plans again and requires no
+   changes.
+5. It removes the elevation, then checks that the signed-in user can no
+   longer read role assignments at `/`, which only a missing assignment
+   at `/` explains.
 
-```bash
-terraform -chdir=infra/terraform/bootstrap init -backend-config="resource_group_name=$PREFIX-tfstate" -backend-config="storage_account_name=$(printf %s "$PREFIX" | tr -d -)tfstate"
-terraform -chdir=infra/terraform/bootstrap plan -var "prefix=$PREFIX" -var github_repository=ludvigalden/copilot-azure-demo -var authority_reader=true -out tfplan
-terraform -chdir=infra/terraform/bootstrap show -json tfplan > authority-plan.json
-python3 scripts/plan-guard.py authority-plan.json --require-state --expected "create azurerm_role_definition.cd_authority_reader[0]; create azurerm_role_assignment.cd_authority_reader[0]"
-terraform -chdir=infra/terraform/bootstrap apply tfplan
-```
+The role definition and its assignment are the only changes. Any other
+difference between bootstrap and its state stops the script before the
+apply.
 
-The guard passes only a plan whose risky changes are exactly the role
-and its assignment; anything else (a deletion, another grant, a
-changed credential) stops it before the apply.
-
-## Undoing the elevation
-
-Remove the elevation as soon as the apply is done, as the same user:
-
-```bash
-az role assignment delete --assignee "$(az ad signed-in-user show --query id -o tsv)" --role "User Access Administrator" --scope "/"
-```
-
-Setting **Access management for Azure resources** back to **No** under
-Microsoft Entra ID, Properties, does the same. The capture checks it:
-an assignment left at `/` sits outside the scope chain it inventories
-and refuses the capture with `AUTHORITY_SCOPE_BINDING`, so a forgotten
-elevation stops the next release rather than going unseen.
+A later bootstrap apply by the owner reads the role at the tenant root
+when it refreshes. Whether that read needs the elevation is not
+verified; if the refresh is refused, elevate first, or plan with
+`-refresh=false` as the drift run does.
 
 ## Checking it
 
@@ -84,5 +79,5 @@ in place it gets past the ancestry, and the role and its assignment
 appear in the capture's inventory like any other access above the
 application.
 
-To withdraw the role, apply the bootstrap root again with
-`authority_reader=false` (the same elevation is needed to delete it).
+To withdraw the role, apply the bootstrap root with
+`authority_reader=false`, with the same elevation.

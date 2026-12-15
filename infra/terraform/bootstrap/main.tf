@@ -251,8 +251,9 @@ resource "azuread_application_federated_identity_credential" "cd_staging_ids" {
 # everywhere below the root, but read no resource itself.
 #
 # Applying it needs Owner or User Access Administrator at the tenant root
-# (a Global Administrator's elevated access, removed again afterwards).
-# docs/authority-reader.md has the commands and the undo.
+# (a Global Administrator's elevated access, removed again afterwards):
+# scripts/apply-authority-reader.sh does it, pinned to one commit, and
+# docs/authority-reader.md explains it.
 locals {
   tenant_root_group = "/providers/Microsoft.Management/managementGroups/${data.azurerm_client_config.current.tenant_id}"
 }

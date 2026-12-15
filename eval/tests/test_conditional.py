@@ -3849,3 +3849,13 @@ def test_actual_capture_refuses_a_leftover_elevation(prospective_route):
     )
     with pytest.raises(b.BaselineError, match="AUTHORITY_SCOPE_BINDING"):
         b.AzureCapture(b.Deadline(2400, lambda: 0)).capture(h["targets"]["staging"])
+
+
+def test_bootstrap_plans_the_authority_reader_by_default():
+    """Main plans the role as wanted, so applied it is neither drift nor removed."""
+    variables = (BOOTSTRAP.parent / "variables.tf").read_text()
+    block = variables.split('variable "authority_reader"')[1].split("}")[0]
+    assert re.search(r"default\s*=\s*true", block)
+    script = (BOOTSTRAP.parents[2] / "scripts/apply-authority-reader.sh").read_text()
+    assert "authority_reader=true" in script
+    assert "create azurerm_role_definition.cd_authority_reader[0]" in script
