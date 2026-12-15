@@ -41,6 +41,7 @@ jobs:
         env:
           PRODUCTION_PREFIX: ${{ vars.PRODUCTION_NAME_PREFIX }}
         run: |
+          set -o pipefail
           : "${PRODUCTION_PREFIX:?the production plane must set PRODUCTION_NAME_PREFIX}"
           bash scripts/verify-production-release.sh evidence/candidate.json "$PRODUCTION_PREFIX" \
             | tee -a "$GITHUB_STEP_SUMMARY"

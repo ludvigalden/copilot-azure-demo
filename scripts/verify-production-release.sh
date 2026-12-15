@@ -42,7 +42,8 @@ if [ "$wrong" -ne 0 ]; then
 fi
 notrunning="$(jq '[.[] | select((.state // "") | test("^(Running|RunningAtMaxScale)$") | not)] | length' <<<"$revisions")"
 if [ "$notrunning" -ne 0 ]; then
-  echo "FAIL $notrunning traffic-taking revisions are not running" >&2
+  states="$(jq -r '[.[] | (.state // "none")] | join(",")' <<<"$revisions")"
+  echo "FAIL $notrunning of $count traffic-taking revisions are not running (states: $states)" >&2
   exit 1
 fi
 echo "OK   $count active revision(s) run the approved image"
