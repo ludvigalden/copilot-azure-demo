@@ -17,3 +17,13 @@ variable "owner_principal_object_id" {
   type    = string
   default = null
 }
+
+# Grants the CD identity the custom read-only role at the tenant root
+# management group that the release's approval capture needs (see
+# main.tf). Off by default: only a tenant administrator with access at the
+# root can apply it, and only on the owner's decision.
+variable "authority_reader" {
+  type    = bool
+  default = false
+}
+}
