@@ -306,6 +306,18 @@ def resource_id(value: Any) -> str:
     return value
 
 
+def subnet_id(value: Any) -> str:
+    if not re.fullmatch(
+        r"/subscriptions/[0-9a-f-]{36}/resourceGroups/[a-zA-Z0-9_.()-]+/providers/"
+        r"Microsoft\.Network/virtualNetworks/[a-zA-Z0-9_.-]+/subnets/[a-zA-Z0-9_.-]+",
+        text(value),
+        flags=re.IGNORECASE,
+    ):
+        raise BaselineError("RESOURCE_BINDING")
+    uuid(value.split("/")[2])
+    return value
+
+
 def host(value: Any) -> str:
     if not re.fullmatch(r"[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+", text(value)):
         raise BaselineError("ENDPOINT_BINDING")
@@ -490,6 +502,9 @@ def validate_identity(identity: Any) -> dict[str, Any]:
     return {"type": identity["type"], "userAssignedIdentities": canonical}
 
 
+HNSW_DEFAULTS = {"m": 4, "efConstruction": 400, "efSearch": 500}
+
+
 def validate_ingress(ingress: Any) -> dict[str, Any]:
     """Validate the live thirteen-key ARM ingress and canonicalize it."""
     exact(
@@ -649,9 +664,12 @@ def validate_app(app: Any) -> None:
             "revision_suffix",
             "identity_settings",
             "runtime",
+            "outbound_vnet_subnet_id",
         },
     )
     resource_id(app["resource_id"])
+    if app["outbound_vnet_subnet_id"] is not None:
+        subnet_id(app["outbound_vnet_subnet_id"])
     image_digest(app["image"])
     identifier(app["revision"])
     validate_environment(app["effective_environment"])
@@ -939,8 +957,23 @@ def app_projection(app: dict[str, Any]) -> dict[str, Any]:
     runtime = configuration["runtime"]
     if runtime is not None and not isinstance(runtime, dict):
         raise BaselineError("APP_UNOBSERVABLE")
+    # networking.outboundVnetSubnetId: Microsoft documents it as the subnet
+    # used for the app's outbound traffic, supported only in an Express
+    # managed environment and immutable after creation. It documents no
+    # default for an app without one, so an omitted networking object or key
+    # is recorded as None (not as a value), and a change to or from a subnet
+    # is drift. Any other key under networking is not observable.
+    networking = properties.get("networking")
+    if networking is None:
+        networking = {}
+    if not isinstance(networking, dict) or set(networking) - {"outboundVnetSubnetId"}:
+        raise BaselineError("APP_UNOBSERVABLE")
+    outbound_subnet = networking.get("outboundVnetSubnetId")
+    if outbound_subnet is not None:
+        subnet_id(outbound_subnet)
     result = {
         "resource_id": text(app.get("id")),
+        "outbound_vnet_subnet_id": outbound_subnet,
         "image": image,
         "revision": text(properties.get("latestReadyRevisionName")),
         "effective_environment": settings,
@@ -1176,7 +1209,13 @@ def index_projection(
         if algorithm["kind"] != "hnsw":
             raise BaselineError("INDEX_SCHEMA_UNOBSERVABLE")
         params = algorithm["hnswParameters"]
-        exact(params, {"metric", "m", "efConstruction", "efSearch"})
+        exact(params, {"metric"}, set(HNSW_DEFAULTS))
+        # Microsoft documents a default for these three (Indexes - Get,
+        # HnswParameters: m 4, efConstruction 400, efSearch 500) and none for
+        # metric. An omitted one is recorded as that default so the stored
+        # form is the effective one; metric must be present.
+        for key, default in HNSW_DEFAULTS.items():
+            params.setdefault(key, default)
         if params["metric"] not in ("cosine", "euclidean", "dotProduct"):
             raise BaselineError("INDEX_SCHEMA_UNOBSERVABLE")
         for key in ("m", "efConstruction", "efSearch"):

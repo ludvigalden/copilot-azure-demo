@@ -1142,8 +1142,16 @@ def capture(
         "isSkuConversionBlocked",
         "dualStackEndpointPreference",
         "placement",
+        "enableExtendedGroups",
     }
     b.exact(props, set(required), non_table_properties)
+    # Recorded, not required: Microsoft documents no default for it ("Enables
+    # extended group support with local users feature, if set to true"), so an
+    # omitted key is recorded as None, never as false, and a change from
+    # omitted to a value is drift.
+    extended_groups = props.get("enableExtendedGroups")
+    if extended_groups is not None and not isinstance(extended_groups, bool):
+        fail("TICKETS_POLICY_UNOBSERVABLE")
     if (
         "supportsHttpsTrafficOnly" in props
         and props["supportsHttpsTrafficOnly"] is not True
@@ -1277,7 +1285,8 @@ def capture(
         "tickets": {
             "id": tickets,
             "endpoint": uri,
-            "policy": {k: props[k] for k in required if k != "primaryEndpoints"},
+            "policy": {k: props[k] for k in required if k != "primaryEndpoints"}
+            | {"enableExtendedGroups": extended_groups},
         },
         "workload": {
             "resourceId": identity,
@@ -1450,8 +1459,13 @@ def validate_details(
             "minimumTlsVersion",
             "publicNetworkAccess",
             "networkAcls",
+            "enableExtendedGroups",
         },
     )
+    if policy["enableExtendedGroups"] is not None and not isinstance(
+        policy["enableExtendedGroups"], bool
+    ):
+        fail("TICKETS_POLICY_UNOBSERVABLE")
     network = policy["networkAcls"]
     b.exact(
         network,
