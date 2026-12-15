@@ -234,4 +234,15 @@ workflow now applies it:
 
 The release's own approval (`conditional-production`) stays the only
 `demo` job in the release run, so infrastructure is applied in an Infra
-run before the app release that depends on it.
+run before the app release that depends on it:
+
+- A push to `main` that changes the main root (or the inputs script)
+  starts an applying Infra run. Its Release run promotes nothing; once
+  production is applied, or has nothing to apply, the Infra run starts
+  the app release by dispatch if the push changed the app. The
+  dispatched run waits for the shared lease until the Infra run ends.
+- Infrastructure is no longer a release component the route sees.
+  Instead the release's `infra-current` job plans both planes
+  read-only, with the same inputs, before the app reaches staging, and
+  stops the release unless both plans are empty. A release therefore
+  never reaches the approval capture against unapplied Terraform.

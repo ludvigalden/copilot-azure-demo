@@ -388,3 +388,41 @@ jobs:
             az storage blob delete --auth-mode login --account-name "$account" \
               --container-name tfstate --name "tfplans/$plan_id.$suffix" --delete-snapshots include
           done
+
+  # Once production carries this push's infrastructure (applied, or
+  # nothing to apply), the app change the same push made is released by
+  # dispatch. The dispatched run queues for the shared lease until this
+  # run ends, and its infra-current job checks both planes again.
+  release-app:
+    needs: [production-plan, production-apply]
+    if: >-
+      always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.act &&
+      needs.production-plan.result == 'success' &&
+      (needs.production-plan.outputs.changes == 'false' || needs.production-apply.outputs.applied == 'true')
+    runs-on: ${{ vars.RUNNER_LABEL || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Start the app release if this push changed the app
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_BEFORE: ${{ github.event.before }}
+        run: |
+          if git cat-file -e "$EVENT_BEFORE^{commit}" 2>/dev/null; then
+            base="$EVENT_BEFORE"
+          else
+            base="HEAD^"
+          fi
+          if git diff --name-only "$base" HEAD |
+            grep -qE '^(services/api/|apps/web/|contracts/|Dockerfile$|\.dockerignore$)'; then
+            gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/dispatches" \
+              -f ref=main -F 'inputs[release_app]=true'
+            echo "Started the app release from main: this push changed the app." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "This push changed no app path; no release to start." >> "$GITHUB_STEP_SUMMARY"
+          fi

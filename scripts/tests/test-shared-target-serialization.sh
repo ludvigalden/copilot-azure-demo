@@ -38,7 +38,7 @@ BODIES = {
 EXPECTED_TRIGGERS = {
     "release.yml": {"push", "workflow_dispatch"},
     "ingest.yml": {"pull_request", "schedule", "workflow_dispatch"},
-    "infra.yml": {"pull_request", "workflow_dispatch"},
+    "infra.yml": {"push", "pull_request", "workflow_dispatch"},
 }
 
 failures = []

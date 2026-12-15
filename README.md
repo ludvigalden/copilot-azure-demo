@@ -177,10 +177,12 @@ concurrency of its own:
   the tests and lints of the API, the SPA, the ingester and the
   evaluation project, and runs the end-to-end tests against the API on
   its stand-ins; it gates every pull request.
-- `infra.yml` checks the `main/` root on pull requests. Started by
-  hand it plans staging and production; with `release_candidate` it
-  applies staging, then applies production after the demo
-  environment's approval. Both planes read their inputs from
+- `infra.yml` checks the `main/` root on pull requests. A push to
+  `main` that changes the root (or `scripts/terraform-inputs.py`)
+  applies staging, then production after the demo environment's
+  approval, and then starts the app release if the same push changed
+  the app. Started by hand it plans staging and production, and with
+  `release_candidate` it applies them the same way. Both planes read their inputs from
   `scripts/terraform-inputs.py`, the one definition of what the root is
   planned with. The production plan runs before any approval, is shown
   whole in the run summary, and must pass `scripts/plan-guard.py`: it
@@ -208,10 +210,15 @@ concurrency of its own:
   its parent and validates everything through `ci.yml`. Its single
   release policy promotes one thing, the app image: staging, the evaluation gate, a summary, then the container
   app update to the verified digest behind the demo environment's
-  approval. A commit that also changes the infrastructure, the
-  knowledge base or the Power Platform solution is rejected before
-  staging (`CONDITIONAL_COMPONENTS`, `CONDITIONAL_POWER_PLATFORM`),
-  and so is a hand-started run on such a commit.
+  approval. Before any of that, its `infra-current` job plans both
+  planes read-only and stops the release unless both plans are empty,
+  so a release never waits on unapplied Terraform. A push that changes
+  the infrastructure promotes nothing here: the Infra run of the same
+  push applies it and starts the app release afterwards. A commit
+  that also changes the knowledge base or the Power Platform solution
+  is rejected before staging (`CONDITIONAL_COMPONENTS`,
+  `CONDITIONAL_POWER_PLATFORM`), and so is a hand-started run on such
+  a commit.
 
 `drift.yml` plans every Terraform root each day, read-only and outside
 the shared lease. Staging and production are planned in full, so a
@@ -224,11 +231,11 @@ command the owner runs. Any drift fails the run, so GitHub reports it.
 A merge that changes several components therefore reaches production
 in steps, in this order:
 
-1. **Infrastructure.** `infra.yml`, started by hand with
-   `release_candidate`, applies staging, plans production and, after
-   the demo environment's approval, applies that plan. A plan the guard
-   stops is changed or named in `expected_changes` and started again;
-   nobody applies production from a workstation.
+1. **Infrastructure.** The push's Infra run applies staging, plans
+   production and, after the demo environment's approval, applies that
+   plan. A plan the guard stops is changed, or named in
+   `expected_changes` on a hand-started Infra run with
+   `release_candidate`; nobody applies production from a workstation.
 2. **Knowledge base.** Start `ingest.yml` by hand: it fills the
    staging index from `main`. The app release's staging evaluation
    requires that index to hold the checked-out `kb/` and refuses
@@ -236,9 +243,11 @@ in steps, in this order:
    production index is filled only by the weekly run. The API reads
    an index filled before a chunking change, so production need not
    wait for it.
-3. **App.** `release.yml` started by hand with `release_app`, from a
-   later `main` commit whose own change selects no other component
-   (a documentation change does).
+3. **App.** The Infra run starts `release.yml` with `release_app`
+   once production is applied. Without an infrastructure change, the
+   push's own Release run releases the app. A knowledge-base change in
+   the same commit still needs a later `main` commit, or a hand-started
+   release from one, whose own change selects no other component.
 
 The image itself is built by `Dockerfile`: the SPA is built on Node
 first and copied into the Python API image, so one image serves both. Terraform
