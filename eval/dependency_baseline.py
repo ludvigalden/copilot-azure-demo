@@ -1340,13 +1340,14 @@ def azure_token(resource: str, deadline: Deadline) -> str:
 
 
 def model_projection(model: dict[str, Any]) -> dict[str, Any]:
-    # ARM also answers with the deployment's capabilities and rate limits.
-    # Both are read-only and follow from the model and the SKU capacity,
+    # ARM also answers with the deployment's capabilities and rate limits
+    # (and capacitySettings, documented "internal use only").
+    # All are read-only and follow from the model and the SKU capacity,
     # which are projected; they are left out rather than compared twice.
     properties = {
         key: value
         for key, value in model["properties"].items()
-        if key not in ("capabilities", "rateLimits")
+        if key not in ("capabilities", "rateLimits", "capacitySettings")
     }
     exact(
         properties,

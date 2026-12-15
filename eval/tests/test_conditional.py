@@ -2087,13 +2087,7 @@ def test_authority_incompatible_credential_mode(prospective_route, mode):
     assert_no_release_work(h)
 
 
-@pytest.mark.parametrize("kind", ["roleAssignments", "denyAssignments"])
-def test_authority_arm_record_metadata_is_explicitly_unsupported(
-    prospective_route, kind
-):
-    h = prospective_route
-    if kind == "denyAssignments":
-        install_deny(h, excluded=True)
+def metadata_on_first_record(h, kind):
     path = next(
         path
         for path, response in h["responses"].items()
@@ -2102,6 +2096,19 @@ def test_authority_arm_record_metadata_is_explicitly_unsupported(
     h["responses"][path]["value"][0]["systemData"] = {
         "createdAt": "2020-01-01T00:00:00Z"
     }
+
+
+def test_a_role_assignments_system_data_is_ignored(prospective_route):
+    """systemData is documented read-only metadata of a role assignment."""
+    h = prospective_route
+    metadata_on_first_record(h, "roleAssignments")
+    assert capture_authority_route(h)["authority"]["arm"]["assignments"]
+
+
+def test_a_deny_assignments_system_data_stays_unsupported(prospective_route):
+    h = prospective_route
+    install_deny(h, excluded=True)
+    metadata_on_first_record(h, "denyAssignments")
     with pytest.raises(b.BaselineError, match="^UNSUPPORTED_SCHEMA$"):
         capture_authority_route(h)
     assert_no_release_work(h)
