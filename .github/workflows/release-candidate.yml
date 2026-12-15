@@ -67,7 +67,7 @@ jobs:
                 evaluation_changed=true ;;
               kb/*|services/ingest/*)
                 kb_changed=true ;;
-              infra/terraform/main/*)
+              infra/terraform/main/*|scripts/terraform-inputs.py)
                 infra_changed=true ;;
               apps/power-platform/*)
                 pp_changed=true ;;
@@ -75,6 +75,19 @@ jobs:
           done <<EOF
           $changed
           EOF
+
+          # Infrastructure is the Infra workflow's: a push that changes
+          # it starts an Infra run, which applies staging, then
+          # production after the demo approval, and only then starts the
+          # app release by dispatch. This push therefore promotes
+          # nothing, so no release runs against unapplied Terraform.
+          if [ "${{ github.event_name }}" = "push" ] && [ "$infra_changed" = true ]; then
+            if [ "$app_changed" = true ] || [ "$kb_changed" = true ]; then
+              echo "this push changes infrastructure: the Infra run applies it and then starts the app release"
+            fi
+            app_changed=false
+            kb_changed=false
+          fi
 
           # An explicit release_app dispatch only ever adds the app
           # selection; it never falsifies what the paths changed.
@@ -118,17 +131,18 @@ jobs:
           CONDITIONAL_CLAIM: ${{ inputs.conditional_claim }}
           APP: ${{ steps.filter.outputs.app }}
           KB: ${{ steps.filter.outputs.kb }}
-          INFRA: ${{ steps.filter.outputs.infra }}
           PP: ${{ steps.filter.outputs.power_platform }}
           EVALUATION: ${{ steps.filter.outputs.evaluation }}
         run: |
+          # Infrastructure is not a release component: the Infra
+          # workflow applies it, and the infra-current job below refuses
+          # an app release while either plane's Terraform is unapplied.
           components=""
           [ "$APP" != true ] || components="$components app"
           [ "$KB" != true ] || components="$components kb"
-          [ "$INFRA" != true ] || components="$components infra"
           [ "$PP" != true ] || components="$components power_platform"
           [ "$EVALUATION" != true ] || components="$components evaluation"
-          if [ "$APP" != true ] && [ "$KB" != true ] && [ "$INFRA" != true ] && [ "$PP" != true ]; then
+          if [ "$APP" != true ] && [ "$KB" != true ] && [ "$PP" != true ]; then
             # Empty or evaluation-only selection: the single conditional
             # policy promotes an app image, and none changed. This push
             # deploys nothing here; validation still runs, and every
@@ -144,8 +158,91 @@ jobs:
     needs: changes
     uses: ./.github/workflows/ci.yml
 
+  # Before an app release spends its staging and evaluation time, both
+  # planes' Terraform must already be applied by the Infra workflow. A
+  # read-only plan of each, with the inputs scripts/terraform-inputs.py
+  # defines, must be empty; otherwise the release stops here, with the
+  # plan in the summary, instead of at the approval capture.
+  infra-current:
+    needs: changes
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.changes.outputs.app == 'true'
+    runs-on: ${{ vars.RUNNER_LABEL || 'ubuntu-latest' }}
+    environment: staging
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: infra/terraform/main
+    env:
+      ARM_USE_OIDC: "true"
+      ARM_USE_AZUREAD: "true"
+      ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Skip under the local runner
+        if: env.ACT == 'true'
+        run: echo "local run - the Terraform check needs the deployment identity and is skipped"
+
+      - uses: azure/login@v2
+        if: env.ACT != 'true'
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - uses: hashicorp/setup-terraform@v3
+        if: env.ACT != 'true'
+        with:
+          terraform_version: 1.16.4
+          terraform_wrapper: false
+
+      - name: Require applied Terraform in both planes
+        if: env.ACT != 'true'
+        env:
+          GITHUB_VARS: ${{ toJSON(vars) }}
+          SHARED_AI_ACCOUNT_KEY: ${{ secrets.SHARED_AI_ACCOUNT_KEY }}
+          PRODUCTION_PUBLIC_HOSTNAME: ${{ secrets.PRODUCTION_PUBLIC_HOSTNAME }}
+        run: |
+          stale=""
+          for plane in staging production; do
+            status=0
+            # Each plane in its own subshell, every step chained: errexit
+            # does not apply inside a subshell that is part of an || list.
+            (
+              exports="$(python3 ../../../scripts/terraform-inputs.py "$plane" --print)" &&
+                eval "$exports" &&
+                terraform init -input=false -reconfigure \
+                  -backend-config="resource_group_name=$TFSTATE_RESOURCE_GROUP" \
+                  -backend-config="storage_account_name=$TFSTATE_STORAGE_ACCOUNT" \
+                  -backend-config="key=$TFSTATE_KEY" \
+                  -backend-config="use_oidc=true" > /dev/null &&
+                terraform plan -input=false -lock=false -detailed-exitcode -no-color > "plan-$plane.txt"
+            ) || status=$?
+            case "$status" in
+              0) echo "$plane: Terraform is applied" ;;
+              2)
+                stale="$stale $plane"
+                {
+                  echo "### Unapplied Terraform: $plane"
+                  echo
+                  echo '```'
+                  cat "plan-$plane.txt"
+                  echo '```'
+                } >> "$GITHUB_STEP_SUMMARY" ;;
+              *) cat "plan-$plane.txt" 2>/dev/null; echo "::error::the $plane plan failed"; exit 1 ;;
+            esac
+          done
+          if [ -n "$stale" ]; then
+            echo "::error::Terraform is not applied in:$stale. Run Infra with release_candidate first; this release promotes nothing."
+            exit 1
+          fi
+
   app-release:
-    needs: [changes, validate]
+    needs: [changes, validate, infra-current]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.changes.outputs.app == 'true'
     uses: ./.github/workflows/app.yml
     permissions:

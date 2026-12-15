@@ -4,6 +4,15 @@
 name: Infra
 
 on:
+  # A push that changes the infrastructure applies it: staging at once,
+  # production after the demo environment's approval. The Release run of
+  # the same push promotes nothing; this run starts the app release once
+  # production is applied (infra-candidate.yml's release-app job).
+  push:
+    branches: [main]
+    paths:
+      - "infra/terraform/main/**"
+      - "scripts/terraform-inputs.py"
   pull_request:
     paths:
       - "infra/terraform/main/**"
@@ -46,9 +55,10 @@ jobs:
     with:
       # `inputs` is empty on pull_request; a boolean input refuses the
       # resulting empty string and the run fails before any job starts.
-      release_candidate: ${{ inputs.release_candidate == true }}
+      release_candidate: ${{ github.event_name == 'push' || inputs.release_candidate == true }}
       expected_changes: ${{ inputs.expected_changes || '' }}
     permissions:
       contents: read
       id-token: write
+      actions: write
     secrets: inherit
