@@ -561,7 +561,7 @@ def subject_types(subjects: dict[str, list[str]]) -> dict[str, str]:
 
 
 def deny_principals(value: Any, known: dict[str, str]) -> None:
-    records(value, {"id", "type"})
+    records(value, {"id", "type"}, optional={"displayName", "email"})
     for item in value:
         identity = b.uuid(item["id"])
         kind = item["type"]
@@ -808,7 +808,11 @@ def arm_authority(
             )
             ids = []
             for record in records:
-                b.exact(record, {"id", "name", "type", "properties"})
+                b.exact(
+                    record,
+                    {"id", "name", "type", "properties"},
+                    {"systemData"} if kind == "roleAssignments" else None,
+                )
                 if (
                     record["type"].lower()
                     != ("Microsoft.Authorization/" + kind).lower()
@@ -946,7 +950,9 @@ def arm_authority(
                         ]
                     )
                     for key in ("principals", "excludePrincipals"):
-                        projection[key] = ordered(props[key])
+                        projection[key] = ordered(
+                            [{"id": p["id"], "type": p["type"]} for p in props[key]]
+                        )
                     projection["applicability"] = {
                         principal: {
                             "principal_matches": any(
@@ -1132,6 +1138,8 @@ def capture(
         "allowProtectedAppendWrites",
         "failoverInProgress",
         "isAccountMigrationInProgress",
+        "accountMigrationInProgress",
+        "isSkuConversionBlocked",
         "dualStackEndpointPreference",
         "placement",
     }
@@ -1379,12 +1387,17 @@ def validate(
     b.canonical(value)
 
 
-def records(value: Any, fields: set[str], identity: str = "id") -> None:
+def records(
+    value: Any,
+    fields: set[str],
+    identity: str = "id",
+    optional: set[str] | None = None,
+) -> None:
     if not isinstance(value, list) or len(value) > 1000:
         fail()
     seen = set()
     for item in value:
-        b.exact(item, fields)
+        b.exact(item, fields, optional)
         key = normalized_id(item[identity])
         if key in seen:
             fail("AUTHORITY_DUPLICATE")
