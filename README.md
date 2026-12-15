@@ -53,7 +53,7 @@ technology it uses does a real job:
 | `.github/workflows/release.yml` | The release coordinator entrypoint: a thin locked wrapper — on pushes to `main` it takes the `shared-target-demo` lease and calls the reusable `release-candidate.yml` body, which validates everything through `ci.yml`, calls the component bodies for what changed, and runs the production legs behind the demo environment's approval. |
 | `.github/workflows/release-candidate.yml` | The release body: component selection, the staging legs, evaluation, the summary and the approved production legs. Reusable-only, no triggers, no concurrency of its own. |
 | `.github/workflows/app.yml` | Builds the container image into the GitHub Container Registry and deploys it to the staging container app when the release coordinator calls it. |
-| `.github/workflows/infra.yml` | The infra entrypoint: a thin locked wrapper that plans the Terraform `main/` root on pull requests and on manual dispatch, holding the `shared-target-demo` lease for the whole run; the reusable `infra-candidate.yml` body applies staging when the release coordinator calls it and saves the production plan for the approved apply. |
+| `.github/workflows/infra.yml` | The infra entrypoint: a thin locked wrapper that checks the Terraform `main/` root on pull requests and plans or applies it on manual dispatch, holding the `shared-target-demo` lease for the whole run; the reusable `infra-candidate.yml` body applies staging, plans production before any approval, and applies exactly that saved plan after the demo environment's approval. |
 | `.github/workflows/infra-candidate.yml` | The infra body: static checks, the staging plan and apply, and the saved production plan. Reusable-only, no triggers, no concurrency of its own. |
 | `.github/workflows/ingest.yml` | The ingest entrypoint: a thin locked wrapper running on pull requests, the weekly schedule and manual dispatch, holding the `shared-target-demo` lease for the whole run; the reusable `ingest-candidate.yml` body fills the staging index, with the production index filled on the weekly run. |
 | `.github/workflows/ingest-candidate.yml` | The ingest body: knowledge-base validation, the staging fill, the retrieval check and the scheduled production fill. Reusable-only, no triggers, no concurrency of its own. |
@@ -176,11 +176,18 @@ concurrency of its own:
   the tests and lints of the API, the SPA, the ingester and the
   evaluation project, and runs the end-to-end tests against the API on
   its stand-ins; it gates every pull request.
-- `infra.yml` plans the `main/` root for both environments on pull
-  requests, applies staging first when the release coordinator calls
-  it, and saves the production plan for the approved apply,
-  authenticating to Azure over OpenID Connect with no stored cloud
-  secrets.
+- `infra.yml` checks the `main/` root on pull requests. Started by
+  hand it plans staging and production; with `release_candidate` it
+  applies staging, then applies production after the demo
+  environment's approval. Both planes read their inputs from
+  `scripts/terraform-inputs.py`, the one definition of what the root is
+  planned with. The production plan runs before any approval, is shown
+  whole in the run summary, and must pass `scripts/plan-guard.py`: it
+  stops on deletions, replacements, and changes to access, identity,
+  redirect addresses or secrets unless the run names each in
+  `expected_changes`. The approval applies exactly that saved plan,
+  within two hours of planning. It authenticates to Azure over OpenID
+  Connect with no stored cloud secrets.
 - `app.yml` builds the one container image and stores it in the
   GitHub Container Registry — images live with the repository, not
   in a cloud registry — then points the staging container app at
@@ -209,11 +216,10 @@ A merge that changes several components therefore reaches production
 in steps, in this order:
 
 1. **Infrastructure.** `infra.yml`, started by hand with
-   `release_candidate`, applies staging and saves the production plan
-   behind the demo environment's approval. Production is applied by
-   hand, by someone signed in to the subscription, with
-   `terraform apply` in `infra/terraform/main` against the production
-   backend.
+   `release_candidate`, applies staging, plans production and, after
+   the demo environment's approval, applies that plan. A plan the guard
+   stops is changed or named in `expected_changes` and started again;
+   nobody applies production from a workstation.
 2. **Knowledge base.** Start `ingest.yml` by hand: it fills the
    staging index from `main`. The app release's staging evaluation
    requires that index to hold the checked-out `kb/` and refuses
