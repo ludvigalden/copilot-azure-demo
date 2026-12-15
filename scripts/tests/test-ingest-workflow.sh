@@ -173,7 +173,7 @@ staging_if = (jobs.get("push-staging") or {}).get("if")
 staging_if = str(staging_if) if staging_if is not None else None
 
 
-def evaluate(expr, event, act, main=True, candidate=False):
+def evaluate(expr, event, act, main=True, candidate=False, fill=False):
     """Evaluate the event-gate subset of GitHub expressions.
 
     The file's conditions use only github.event_name string comparison,
@@ -190,6 +190,7 @@ def evaluate(expr, event, act, main=True, candidate=False):
     body = body.replace("github.event.act", str(act))
     body = body.replace("github.ref", repr("refs/heads/main" if main else "refs/heads/other"))
     body = body.replace("inputs.release_candidate", str(candidate))
+    body = body.replace("inputs.fill_production", str(fill))
     for bad in ("import", "__", "lambda", "open(", "eval", "exec"):
         if bad in body:
             raise SystemExit(f"unexpected construct in condition: {expr!r}")
@@ -241,9 +242,18 @@ for workflow_name, candidate_file in (
                     check(actual == expected, f"matrix {workflow_name}/{event}/main={main}/selected={candidate}/act={act}: expected={expected} actual={actual}")
                     print(f"matrix {workflow_name}/{event}/main={main}/selected={candidate}/act={act}: expected={expected} actual={actual}")
                     if workflow_name == "ingest":
-                        actual = evaluate(prod_if, event, act, main, candidate)
-                        expected = event == "schedule" and main and not act
-                        check(actual == expected, "scheduled production gate mismatch")
+                        for fill in (False, True):
+                            actual = evaluate(prod_if, event, act, main, candidate, fill)
+                            expected = (
+                                (event == "schedule" or (event == "workflow_dispatch" and fill))
+                                and main and not act
+                            )
+                            check(actual == expected, f"production gate mismatch: {event}/main={main}/fill={fill}/act={act}")
+                            expiry_if = str(workflow_doc["jobs"]["expire-unapproved"]["if"])
+                            check(
+                                evaluate(expiry_if, event, act, main, candidate, fill) == expected,
+                                f"the expiry job's gate differs from the production gate: {event}/main={main}/fill={fill}/act={act}",
+                            )
 check("scheduled-eval" in needs, "production lacks scheduled quality dependency")
 check(jobs["scheduled-eval"]["needs"] == "staging-check", "scheduled quality lacks retrieval dependency")
 for job_name in ("push-staging", "push"):
