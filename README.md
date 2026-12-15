@@ -199,7 +199,11 @@ concurrency of its own:
 - `ingest.yml` runs the knowledge-base ingester on a weekly schedule
   and on every change to the articles or the ingester; the staging
   index is filled first, the release coordinator checks retrieval
-  against it, and the weekly run fills the production index.
+  against it, and the weekly run fills the production index, as does
+  a hand-started run with `fill_production`. Either waits for the demo
+  environment's approval. The evaluation it would use expires two
+  hours after it was made, so an unapproved run cancels itself shortly
+  before that and frees the shared lease; start a new run then.
 - `power-platform.yml` packs the unmanaged solution from
   `apps/power-platform/` on every pull request, and — once the
   staging environment variable is configured — imports and publishes

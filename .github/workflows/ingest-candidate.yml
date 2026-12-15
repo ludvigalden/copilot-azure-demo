@@ -10,6 +10,10 @@ on:
       release_candidate:
         type: boolean
         default: false
+      fill_production:
+        # A dispatch that also fills production, as the weekly run does.
+        type: boolean
+        default: false
     outputs:
       kb_commit:
         value: ${{ jobs.staging-check.outputs.kb_commit }}
@@ -127,7 +131,7 @@ jobs:
     needs: push-staging
     if: >-
       github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && (inputs.release_candidate ||
-      github.event_name == 'schedule') && !github.event.act
+      github.event_name == 'schedule' || inputs.fill_production) && !github.event.act
     runs-on: ${{ vars.RUNNER_LABEL || 'ubuntu-latest' }}
     environment: staging
     permissions:
@@ -194,7 +198,7 @@ jobs:
 
   scheduled-eval:
     needs: staging-check
-    if: github.event_name == 'schedule' && github.ref == 'refs/heads/main' && !github.event.act
+    if: (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.fill_production)) && github.ref == 'refs/heads/main' && !github.event.act
     runs-on: ${{ vars.RUNNER_LABEL || 'ubuntu-latest' }}
     # 3600s evaluation deadline (60 min) plus checkout, uv sync, az login
     # and post-run artifact upload.
@@ -235,10 +239,53 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # Production ingestion stays a scheduled operation in this workflow.
+  # An unapproved run must not hold the shared lease past the evidence it
+  # would use. While `push` waits for the demo approval, this job watches
+  # it; at the evaluation's own expiry (expires_at, at most two hours,
+  # eval/gate.py) it cancels the run if `push` has not started, which
+  # frees the lease. The approval is unchanged: approving in time starts
+  # `push` as before, and this job ends as soon as `push` has started.
+  expire-unapproved:
+    needs: scheduled-eval
+    if: (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.fill_production)) && github.ref == 'refs/heads/main' && !github.event.act
+    runs-on: ${{ vars.RUNNER_LABEL || 'ubuntu-latest' }}
+    timeout-minutes: 125
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: scheduled-evaluation
+          path: evidence
+
+      - name: Cancel the run if the approval does not come in time
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          expires="$(jq -er .expires_at evidence/evaluation.json)"
+          deadline=$(( $(date -d "$expires" +%s) - 120 ))
+          echo "The evaluation expires at $expires; an unapproved run is cancelled two minutes before."
+          while :; do
+            state="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
+              --jq '[.jobs[] | select(.name == "ingest / push") | .status][0] // "absent"')"
+            case "$state" in
+              waiting|queued|pending|absent) ;;
+              *) echo "The production fill has started ($state); nothing to expire."; exit 0 ;;
+            esac
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              echo "::warning::No demo approval before the evaluation's expiry: cancelling the run to free the shared lease. Start a new Ingest run with fill_production."
+              gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/cancel"
+              exit 0
+            fi
+            sleep 60
+          done
+
+  # Production ingestion is the weekly schedule, or a dispatch with
+  # fill_production; both wait for the demo environment's approval.
   push:
     needs: [validate-kb, push-staging, scheduled-eval]
-    if: github.event_name == 'schedule' && github.ref == 'refs/heads/main' && !github.event.act
+    if: (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.fill_production)) && github.ref == 'refs/heads/main' && !github.event.act
     runs-on: ${{ vars.RUNNER_LABEL || 'ubuntu-latest' }}
     environment:
       name: demo
