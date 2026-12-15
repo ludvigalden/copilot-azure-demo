@@ -58,6 +58,7 @@ technology it uses does a real job:
 | `.github/workflows/ingest.yml` | The ingest entrypoint: a thin locked wrapper running on pull requests, the weekly schedule and manual dispatch, holding the `shared-target-demo` lease for the whole run; the reusable `ingest-candidate.yml` body fills the staging index, with the production index filled on the weekly run. |
 | `.github/workflows/ingest-candidate.yml` | The ingest body: knowledge-base validation, the staging fill, the retrieval check and the scheduled production fill. Reusable-only, no triggers, no concurrency of its own. |
 | `.github/workflows/power-platform.yml` | Packs the unmanaged solution on pull requests and imports it to staging once the staging environment variable is configured. |
+| `.github/workflows/drift.yml` | A daily read-only plan of staging, production and the bootstrap root; it applies nothing, takes no lease, and fails with the plan in its summary when a plane differs from `main`. |
 | `scripts/` | Small operational entry points: the local workflow runner, the headless bot conversation proof, the Teams package build and publish. |
 | `docs/adr/` | Architecture decision records. |
 
@@ -211,6 +212,14 @@ concurrency of its own:
   knowledge base or the Power Platform solution is rejected before
   staging (`CONDITIONAL_COMPONENTS`, `CONDITIONAL_POWER_PLATFORM`),
   and so is a hand-started run on such a commit.
+
+`drift.yml` plans every Terraform root each day, read-only and outside
+the shared lease. Staging and production are planned in full, so a
+change not applied yet and a change made outside Terraform both show.
+Bootstrap is planned against its state without refresh, because the
+deployment identity can neither read all of it live nor apply it. A
+bootstrap change merged but not applied shows there, with the one
+command the owner runs. Any drift fails the run, so GitHub reports it.
 
 A merge that changes several components therefore reaches production
 in steps, in this order:

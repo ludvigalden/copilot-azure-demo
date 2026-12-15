@@ -1,0 +1,148 @@
+# Drift: a read-only plan of every Terraform root, on a schedule and on
+# demand. It applies nothing, takes no state lock (-lock=false) and no
+# shared-target lease, so it never waits on, or holds up, a release.
+#
+# - staging and production (infra/terraform/main), with the inputs
+#   scripts/terraform-inputs.py defines: a non-empty plan means the live
+#   plane differs from main, either a change not applied yet or a change
+#   made outside Terraform. The Infra workflow applies it.
+# - bootstrap (infra/terraform/bootstrap), planned without refresh: it
+#   compares main's bootstrap configuration with its state, so a
+#   bootstrap change merged but not applied shows here, with the one
+#   command the owner runs. The deployment identity cannot read every
+#   bootstrap resource live, and must not be able to apply them.
+#
+# Any drift fails the run, so a scheduled run that finds it is red and
+# GitHub notifies the workflow's owner. The plans are in the summary.
+name: Drift
+
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  drift:
+    runs-on: ${{ vars.RUNNER_LABEL || 'ubuntu-latest' }}
+    environment: staging
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      ARM_USE_OIDC: "true"
+      ARM_USE_AZUREAD: "true"
+      ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      GITHUB_VARS: ${{ toJSON(vars) }}
+      SHARED_AI_ACCOUNT_KEY: ${{ secrets.SHARED_AI_ACCOUNT_KEY }}
+      PRODUCTION_PUBLIC_HOSTNAME: ${{ secrets.PRODUCTION_PUBLIC_HOSTNAME }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.16.4
+          terraform_wrapper: false
+
+      - name: Plan staging and production
+        id: main
+        working-directory: infra/terraform/main
+        run: |
+          drift=""
+          for plane in staging production; do
+            status=0
+            # Each plane in its own subshell, every step chained: errexit
+            # does not apply inside a subshell that is part of an || list.
+            (
+              exports="$(python3 ../../../scripts/terraform-inputs.py "$plane" --print)" &&
+                eval "$exports" &&
+                terraform init -input=false -reconfigure \
+                  -backend-config="resource_group_name=$TFSTATE_RESOURCE_GROUP" \
+                  -backend-config="storage_account_name=$TFSTATE_STORAGE_ACCOUNT" \
+                  -backend-config="key=$TFSTATE_KEY" \
+                  -backend-config="use_oidc=true" > /dev/null &&
+                terraform plan -input=false -lock=false -detailed-exitcode -no-color > "plan-$plane.txt"
+            ) || status=$?
+            case "$status" in
+              0) echo "- **$plane**: no drift" >> "$GITHUB_STEP_SUMMARY" ;;
+              2)
+                drift="$drift $plane"
+                {
+                  echo "- **$plane**: drift. Apply main with the Infra workflow (release_candidate), or find the change made outside Terraform."
+                  echo
+                  echo '```'
+                  cat "plan-$plane.txt"
+                  echo '```'
+                } >> "$GITHUB_STEP_SUMMARY" ;;
+              *)
+                cat "plan-$plane.txt" 2>/dev/null || true
+                echo "::error::the $plane plan failed"
+                exit 1 ;;
+            esac
+          done
+          echo "drift=$drift" >> "$GITHUB_OUTPUT"
+
+      - name: Plan bootstrap against its state
+        id: bootstrap
+        working-directory: infra/terraform/bootstrap
+        run: |
+          exports="$(python3 ../../../scripts/terraform-inputs.py production --print)"
+          eval "$exports"
+          terraform init -input=false \
+            -backend-config="resource_group_name=$TFSTATE_RESOURCE_GROUP" \
+            -backend-config="storage_account_name=$TFSTATE_STORAGE_ACCOUNT" \
+            -backend-config="use_oidc=true" > /dev/null
+          # The state container's owner grant follows whoever applies;
+          # this plan runs as the CD identity, so it names the recorded
+          # owner and that grant does not show as moving.
+          owner="$(terraform show -json | jq -r '[.values.root_module.resources[]?
+            | select(.address == "azurerm_role_assignment.owner_state_blob")
+            | .values.principal_id][0] // ""')"
+          status=0
+          terraform plan -input=false -lock=false -refresh=false -detailed-exitcode -no-color \
+            -var "prefix=$TF_VAR_prefix" -var "github_repository=$GITHUB_REPOSITORY" \
+            -var "owner_principal_object_id=$owner" > plan-bootstrap.txt || status=$?
+          case "$status" in
+            0) echo "- **bootstrap**: applied (compared with its state, not refreshed)" >> "$GITHUB_STEP_SUMMARY" ;;
+            2)
+              echo "drift=bootstrap" >> "$GITHUB_OUTPUT"
+              account="$TFSTATE_STORAGE_ACCOUNT"
+              {
+                echo "- **bootstrap**: behind main. The owner applies it, signed in to the subscription, from the repository root:"
+                echo
+                echo '```bash'
+                echo "terraform -chdir=infra/terraform/bootstrap init -backend-config=resource_group_name=$TFSTATE_RESOURCE_GROUP -backend-config=storage_account_name=$account && terraform -chdir=infra/terraform/bootstrap apply -var prefix=$TF_VAR_prefix -var github_repository=$GITHUB_REPOSITORY"
+                echo '```'
+                echo
+                echo '```'
+                cat plan-bootstrap.txt
+                echo '```'
+              } >> "$GITHUB_STEP_SUMMARY" ;;
+            *)
+              cat plan-bootstrap.txt
+              echo "::error::the bootstrap plan failed"
+              exit 1 ;;
+          esac
+
+      - name: Fail on drift
+        env:
+          MAIN_DRIFT: ${{ steps.main.outputs.drift }}
+          BOOTSTRAP_DRIFT: ${{ steps.bootstrap.outputs.drift }}
+        run: |
+          found="$(echo $MAIN_DRIFT $BOOTSTRAP_DRIFT)"
+          if [ -n "$found" ]; then
+            echo "::error::drift in: $found (the run summary has each plan)"
+            exit 1
+          fi
+          echo "No drift in staging, production or bootstrap."

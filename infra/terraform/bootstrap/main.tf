@@ -146,11 +146,14 @@ resource "azurerm_role_assignment" "cd_state_blob" {
   principal_id         = azuread_service_principal.cd.object_id
 }
 
-# The owner applies and reads Terraform state locally.
+# The owner applies and reads Terraform state locally. The principal is
+# whoever applies, unless owner_principal_object_id names it: the drift
+# workflow plans as the CD identity and passes the recorded owner, so
+# its plan does not show this grant moving to the CD identity.
 resource "azurerm_role_assignment" "owner_state_blob" {
   scope                = "${azurerm_storage_account.state.id}/blobServices/default/containers/tfstate"
   role_definition_name = "Storage Blob Data Contributor"
-  principal_id         = data.azuread_client_config.current.object_id
+  principal_id         = coalesce(var.owner_principal_object_id, data.azuread_client_config.current.object_id)
 }
 
 # Lets the CD identity manage the app registrations and service principals
