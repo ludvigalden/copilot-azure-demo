@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import http.client
 import io
@@ -11,11 +12,12 @@ import math
 import re
 import subprocess
 import time
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import IO, Any, Protocol
@@ -229,6 +231,25 @@ def origin_time(value: Any) -> datetime:
         raise BaselineError("ORIGIN_TIMESTAMP") from None
 
 
+_COLLECTED: list[dict[str, Any]] | None = None
+
+
+@contextlib.contextmanager
+def collecting() -> Iterator[list[dict[str, Any]]]:
+    """Diagnostics only: record schema mismatches of ``exact`` and go on.
+
+    Each record holds the validating functions (not values) and the key names
+    that were unexpected or missing. Outside this context ``exact`` raises.
+    """
+    global _COLLECTED
+    found: list[dict[str, Any]] = []
+    previous, _COLLECTED = _COLLECTED, found
+    try:
+        yield found
+    finally:
+        _COLLECTED = previous
+
+
 def exact(value: Any, required: set[str], optional: set[str] | None = None) -> None:
     if (
         not isinstance(value, dict)
@@ -236,6 +257,7 @@ def exact(value: Any, required: set[str], optional: set[str] | None = None) -> N
         or set(value) - (required | (optional or set()))
     ):
         error = BaselineError("UNSUPPORTED_SCHEMA")
+        record: dict[str, Any] = {"not_an_object": not isinstance(value, dict)}
         if isinstance(value, dict):
             names = set(value)
             allowed = required | (optional or set())
@@ -245,6 +267,16 @@ def exact(value: Any, required: set[str], optional: set[str] | None = None) -> N
                 + "; missing "
                 + ",".join(sorted(required - names))
             )
+            record["unexpected"] = sorted(names - allowed)
+            record["missing"] = sorted(required - names)
+        if _COLLECTED is not None:
+            record["where"] = [
+                f"{frame.name}:{frame.lineno}"
+                for frame in traceback.extract_stack()[:-1]
+                if frame.filename.endswith(".py") and "/eval/" in frame.filename
+            ][-4:]
+            _COLLECTED.append(record)
+            return
         raise error
 
 
@@ -1517,10 +1549,131 @@ class AzureCapture:
         }
 
 
-def validate_baseline(document: dict[str, Any]) -> None:
-    import authority_state
+def plane_shape(plane: dict[str, Any]) -> None:
+    exact(
+        plane,
+        {
+            "target",
+            "authority",
+            "app",
+            "search_endpoint",
+            "ai_endpoint",
+            "index_schema_sha256",
+            "documents",
+            "models",
+            "search_configuration",
+            "ai_configuration",
+            "external_state",
+        },
+    )
+
+
+def plane_target(plane: dict[str, Any]) -> None:
+    validate_target(plane["target"])
+
+
+def plane_app(plane: dict[str, Any]) -> None:
+    validate_app(plane["app"])
+
+
+def plane_external_state(plane: dict[str, Any]) -> None:
     import external_state
 
+    external_state.validate(plane["external_state"])
+
+
+def plane_authority(plane: dict[str, Any]) -> None:
+    import authority_state
+
+    authority_state.validate(
+        plane["authority"],
+        plane["target"],
+        plane["app"],
+        plane["external_state"],
+    )
+
+
+def plane_documents(plane: dict[str, Any]) -> None:
+    if (
+        plane["external_state"]["application"]["appId"]
+        != plane["app"]["effective_environment"]["AzureAd__ClientId"]
+    ):
+        raise BaselineError("EXTERNAL_APP_BINDING")
+    endpoint(plane["search_endpoint"])
+    endpoint(plane["ai_endpoint"])
+    sha(plane["index_schema_sha256"])
+    exact(
+        plane["documents"],
+        {"count", "content_vector_sha256", "index_snapshot_sha256"},
+    )
+    sha(plane["documents"]["content_vector_sha256"])
+    sha(plane["documents"]["index_snapshot_sha256"])
+    integer(plane["documents"]["count"], 1, MAX_DOCUMENTS)
+
+
+def plane_models(plane: dict[str, Any]) -> None:
+    exact(plane["models"], {"chat", "embedding"})
+    for model in plane["models"].values():
+        exact(model, {"resource_id", "properties", "sku"})
+        model_projection(
+            {
+                "id": model["resource_id"],
+                "properties": model["properties"],
+                "sku": model["sku"],
+            }
+        )
+
+
+def plane_configuration(plane: dict[str, Any]) -> None:
+    validate_configuration(plane["search_configuration"], False)
+    validate_configuration(plane["ai_configuration"], True)
+
+
+def plane_bindings(plane: dict[str, Any]) -> None:
+    target = plane["target"]
+    if plane["app"]["resource_id"] != target["app_resource_id"]:
+        raise BaselineError("RESOURCE_BINDING")
+    settings = plane["app"]["effective_environment"]
+    if settings["AzureAd__TenantId"] != target["tenant_id"] or (
+        settings["Search__Endpoint"].rstrip("/") != plane["search_endpoint"].rstrip("/")
+        or settings["OpenAI__Endpoint"].rstrip("/") != plane["ai_endpoint"].rstrip("/")
+        or settings["Search__IndexName"] != target["index_name"]
+        or settings["OpenAI__DeploymentName"] != target["chat_deployment"]
+    ):
+        raise BaselineError("ENDPOINT_BINDING")
+    for role in ("chat", "embedding"):
+        if (
+            plane["models"][role]["resource_id"]
+            != target["ai_resource_id"] + "/deployments/" + target[f"{role}_deployment"]
+        ):
+            raise BaselineError("RESOURCE_BINDING")
+        if plane["external_state"]["rai"][role]["name"] != plane["models"][role][
+            "properties"
+        ].get("raiPolicyName"):
+            raise BaselineError("EXTERNAL_RAI_BINDING")
+
+
+# What validate_baseline requires of one plane, in order. A diagnostic runs the
+# steps one by one; the validation runs them all and stops at the first.
+PLANE_STEPS: tuple[tuple[str, Callable[[dict[str, Any]], None]], ...] = (
+    ("shape", plane_shape),
+    ("target", plane_target),
+    ("app", plane_app),
+    ("external_state", plane_external_state),
+    ("authority", plane_authority),
+    ("documents", plane_documents),
+    ("models", plane_models),
+    ("configuration", plane_configuration),
+    ("bindings", plane_bindings),
+)
+
+
+def validate_plane(plane: dict[str, Any]) -> None:
+    for _, step in PLANE_STEPS:
+        step(plane)
+
+
+def validate_baseline(document: dict[str, Any]) -> None:
     try:
         exact(document, {"schema", "candidate", "captured_at", "planes"})
         if document["schema"] != "DependencyBaselineV1":
@@ -1529,83 +1682,7 @@ def validate_baseline(document: dict[str, Any]) -> None:
         validate_candidate(document["candidate"])
         exact(document["planes"], {"staging", "production"})
         for plane in document["planes"].values():
-            exact(
-                plane,
-                {
-                    "target",
-                    "authority",
-                    "app",
-                    "search_endpoint",
-                    "ai_endpoint",
-                    "index_schema_sha256",
-                    "documents",
-                    "models",
-                    "search_configuration",
-                    "ai_configuration",
-                    "external_state",
-                },
-            )
-            validate_target(plane["target"])
-            validate_app(plane["app"])
-            external_state.validate(plane["external_state"])
-            authority_state.validate(
-                plane["authority"],
-                plane["target"],
-                plane["app"],
-                plane["external_state"],
-            )
-            if (
-                plane["external_state"]["application"]["appId"]
-                != plane["app"]["effective_environment"]["AzureAd__ClientId"]
-            ):
-                raise BaselineError("EXTERNAL_APP_BINDING")
-            endpoint(plane["search_endpoint"])
-            endpoint(plane["ai_endpoint"])
-            sha(plane["index_schema_sha256"])
-            exact(
-                plane["documents"],
-                {"count", "content_vector_sha256", "index_snapshot_sha256"},
-            )
-            sha(plane["documents"]["content_vector_sha256"])
-            sha(plane["documents"]["index_snapshot_sha256"])
-            integer(plane["documents"]["count"], 1, MAX_DOCUMENTS)
-            exact(plane["models"], {"chat", "embedding"})
-            for model in plane["models"].values():
-                exact(model, {"resource_id", "properties", "sku"})
-                model_projection(
-                    {
-                        "id": model["resource_id"],
-                        "properties": model["properties"],
-                        "sku": model["sku"],
-                    }
-                )
-            validate_configuration(plane["search_configuration"], False)
-            validate_configuration(plane["ai_configuration"], True)
-            target = plane["target"]
-            if plane["app"]["resource_id"] != target["app_resource_id"]:
-                raise BaselineError("RESOURCE_BINDING")
-            settings = plane["app"]["effective_environment"]
-            if settings["AzureAd__TenantId"] != target["tenant_id"] or (
-                settings["Search__Endpoint"].rstrip("/")
-                != plane["search_endpoint"].rstrip("/")
-                or settings["OpenAI__Endpoint"].rstrip("/")
-                != plane["ai_endpoint"].rstrip("/")
-                or settings["Search__IndexName"] != target["index_name"]
-                or settings["OpenAI__DeploymentName"] != target["chat_deployment"]
-            ):
-                raise BaselineError("ENDPOINT_BINDING")
-            for role in ("chat", "embedding"):
-                if (
-                    plane["models"][role]["resource_id"]
-                    != target["ai_resource_id"]
-                    + "/deployments/"
-                    + target[f"{role}_deployment"]
-                ):
-                    raise BaselineError("RESOURCE_BINDING")
-                if plane["external_state"]["rai"][role]["name"] != plane["models"][
-                    role
-                ]["properties"].get("raiPolicyName"):
-                    raise BaselineError("EXTERNAL_RAI_BINDING")
+            validate_plane(plane)
         canonical(document)
     except (KeyError, TypeError, AttributeError, ValueError) as error:
         if isinstance(error, BaselineError):

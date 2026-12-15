@@ -84,3 +84,41 @@ def test_probe_reports_a_stable_rejection(monkeypatch, capsys):
     out = capsys.readouterr().out.splitlines()
     assert out[0] == "capture probe: staging: rejected MISSING_IDENTITY"
     assert out[2] == "capture probe: production: rejected MISSING_IDENTITY"
+
+
+def test_collecting_records_every_schema_mismatch_and_names_keys_only():
+    import pytest
+
+    import dependency_baseline as b
+
+    with b.collecting() as found:
+        b.exact({"a": "SECRET", "x": 1}, {"a", "b"})
+        b.exact({"name": "v", "extra": 1}, {"name"})
+        b.exact("SECRET", {"name"})
+    assert [(r.get("unexpected"), r.get("missing")) for r in found] == [
+        (["x"], ["b"]),
+        (["extra"], []),
+        (None, None),
+    ]
+    assert "SECRET" not in repr(found)
+    with pytest.raises(b.BaselineError, match="^UNSUPPORTED_SCHEMA$"):
+        b.exact({"x": 1}, {"a"})
+
+
+def test_the_probe_reports_all_model_mismatches_of_a_candidate():
+    import dependency_baseline as b
+    import probe_capture
+
+    models = [
+        {"name": "m", "version": "1", "format": "OpenAI", "sku": "x"},
+        {"name": "m", "version": "1"},
+    ]
+    with b.collecting() as found:
+        for model in models:
+            try:
+                b.validate_model_name(model)
+            except (b.BaselineError, KeyError):
+                pass
+    described = [probe_capture.describe(r) for r in found]
+    assert "unexpected [sku]" in described[0]
+    assert "missing [format]" in described[1]
