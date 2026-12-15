@@ -3948,3 +3948,81 @@ def test_unlicensed_pim_reads_as_no_schedules_and_nothing_else_does(
     else:
         with pytest.raises(b.BaselineError, match="^AUTHORITY_READ_DENIED$"):
             capture_authority_route(h)
+
+
+def reader_role_at(h, role_id, root, actions, *, scope_extra=None):
+    h["responses"][role_id] = {
+        "id": role_id,
+        "type": "Microsoft.Authorization/roleDefinitions",
+        "properties": {
+            "roleName": "copaz-authority-reader",
+            "description": "",
+            "type": "CustomRole",
+            "assignableScopes": [root, *(scope_extra or [])],
+            "permissions": [
+                {
+                    "actions": actions,
+                    "notActions": [],
+                    "dataActions": [],
+                    "notDataActions": [],
+                }
+            ],
+        },
+    }
+
+
+def spelled_assignment(h, root, tail, subscription_id):
+    """One assignment at the root, listed with Azure's per-scope spellings."""
+    base = "/providers/Microsoft.Authorization/roleDefinitions/" + tail
+    prefixed = "/subscriptions/" + subscription_id + base
+    suffix = "abababab-abab-abab-abab-abababababab"
+    record = {
+        "id": root + "/providers/Microsoft.Authorization/roleAssignments/" + suffix,
+        "name": suffix,
+        "type": "Microsoft.Authorization/roleAssignments",
+        "properties": {
+            "scope": root,
+            "principalId": CD_PRINCIPAL,
+            "principalType": "ServicePrincipal",
+            "roleDefinitionId": base,
+        },
+    }
+    spellings = set()
+    for path, body in h["responses"].items():
+        if not path.endswith("/providers/Microsoft.Authorization/roleAssignments"):
+            continue
+        entry = copy.deepcopy(record)
+        if not path.startswith("/providers/Microsoft.Management/"):
+            entry["properties"]["roleDefinitionId"] = prefixed
+        spellings.add(entry["properties"]["roleDefinitionId"])
+        body["value"].append(entry)
+    assert spellings == {base, prefixed}
+    return base, prefixed
+
+
+@pytest.mark.parametrize("differs", [False, True])
+def test_one_assignment_listed_everywhere_with_azures_spellings(
+    prospective_route, differs
+):
+    """Management group, subscription, resource group and resources agree."""
+    h = prospective_route
+    target = h["targets"]["staging"]
+    root = "/providers/Microsoft.Management/managementGroups/" + target["tenant_id"]
+    actions = authority_reader_actions()
+    base, prefixed = spelled_assignment(
+        h, root, CD_PRINCIPAL, target["subscription_id"]
+    )
+    reader_role_at(h, base, root, actions)
+    reader_role_at(h, prefixed, root, actions[:-1] if differs else actions)
+    if differs:
+        with pytest.raises(b.BaselineError, match="^AUTHORITY_ROLE_BINDING$"):
+            capture_authority_route(h)
+        return
+    arm = capture_authority_route(h)["authority"]["arm"]
+    assert [r["id"] for r in arm["roles"] if r["id"] in (base, prefixed)] == [base]
+    ours = [
+        a
+        for a in arm["assignments"]
+        if a["id"].endswith("/" + "abababab-abab-abab-abab-abababababab")
+    ]
+    assert [a["roleDefinitionId"] for a in ours] == [base]
