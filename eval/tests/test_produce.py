@@ -683,6 +683,20 @@ def canned_release(monkeypatch):
             return json.dumps(state["labels"])
         if args[:3] == ("az", "containerapp", "show"):
             return json.dumps({"properties": state["app"]})
+        if args[:3] == ("az", "account", "show"):
+            return "00000000-0000-0000-0000-000000000000\n"
+        if (
+            args[:2] == ("az", "rest")
+            and "/deployments/" in args[args.index("--url") + 1]
+        ):
+            assert "api-version=2024-10-01" in args[args.index("--url") + 1]
+            return json.dumps(
+                {
+                    "properties": {
+                        "model": {"name": "fixture", "version": "1", "format": "OpenAI"}
+                    }
+                }
+            )
         if args[:2] == ("az", "rest"):
             url = args[args.index("--url") + 1]
             return json.dumps(

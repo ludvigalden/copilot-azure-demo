@@ -11,7 +11,9 @@ import re
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import gate
 import produce
@@ -56,6 +58,28 @@ def required(name: str) -> str:
     if not value:
         raise produce.ProduceError(f"missing staging binding: {name}")
     return value
+
+
+DEPLOYMENT_API_VERSION = "2024-10-01"
+
+
+def deployment_model(
+    run: Callable[..., str], subscription: str, shared: str, deployment: str
+) -> dict[str, Any]:
+    """The deployment's model as the dependency capture reads it.
+
+    The same ARM api-version the approval capture uses, not the CLI's newer
+    one, so the candidate and the captured deployment are one record.
+    """
+    url = (
+        f"https://management.azure.com/subscriptions/{subscription}"
+        f"/resourceGroups/{shared}-rg/providers/Microsoft.CognitiveServices"
+        f"/accounts/{shared}-ai/deployments/{deployment}"
+        f"?api-version={DEPLOYMENT_API_VERSION}"
+    )
+    return json.loads(
+        run("az", "rest", "--method", "GET", "--url", url, "--output", "json")
+    )["properties"]["model"]
 
 
 def normalized_rows(rows: list[dict]) -> list[dict]:
@@ -251,40 +275,9 @@ def capture(components: list[str]) -> dict:
         for item in vectorizers
     ):
         raise produce.ProduceError("index vectorizer binding differs")
-    model = json.loads(
-        command(
-            "az",
-            "cognitiveservices",
-            "account",
-            "deployment",
-            "show",
-            "--name",
-            f"{shared}-ai",
-            "--resource-group",
-            f"{shared}-rg",
-            "--deployment-name",
-            chat,
-            "--output",
-            "json",
-        )
-    )["properties"]["model"]
-    embedding_model = json.loads(
-        command(
-            "az",
-            "cognitiveservices",
-            "account",
-            "deployment",
-            "show",
-            "--name",
-            f"{shared}-ai",
-            "--resource-group",
-            f"{shared}-rg",
-            "--deployment-name",
-            embedding,
-            "--output",
-            "json",
-        )
-    )["properties"]["model"]
+    subscription = command("az", "account", "show", "--query", "id", "--output", "tsv")
+    model = deployment_model(command, subscription.strip(), shared, chat)
+    embedding_model = deployment_model(command, subscription.strip(), shared, embedding)
     return {
         "staging_prefix": prefix,
         "shared_prefix": shared,
