@@ -1629,10 +1629,36 @@ def plane_configuration(plane: dict[str, Any]) -> None:
     validate_configuration(plane["ai_configuration"], True)
 
 
-def plane_bindings(plane: dict[str, Any]) -> None:
+def binding_refusal(code: str, actual: Any, expected: Any, what: str) -> BaselineError:
+    """A binding refusal that says how two ids differ, never what they hold."""
+    error = BaselineError(code)
+    if not isinstance(actual, str) or not isinstance(expected, str):
+        error.detail = f"{what}: not a string"
+    elif actual.lower() == expected.lower():
+        error.detail = f"{what}: differs only in letter case"
+    else:
+        one, two = actual.lower().split("/"), expected.lower().split("/")
+        first = next(
+            (i for i, (x, y) in enumerate(zip(one, two, strict=False)) if x != y),
+            min(len(one), len(two)),
+        )
+        error.detail = f"{what}: differs beyond case, first at segment {first}"
+    return error
+
+
+def plane_app_binding(plane: dict[str, Any]) -> None:
     target = plane["target"]
     if plane["app"]["resource_id"] != target["app_resource_id"]:
-        raise BaselineError("RESOURCE_BINDING")
+        raise binding_refusal(
+            "RESOURCE_BINDING",
+            plane["app"]["resource_id"],
+            target["app_resource_id"],
+            "app resource id against target",
+        )
+
+
+def plane_endpoint_binding(plane: dict[str, Any]) -> None:
+    target = plane["target"]
     settings = plane["app"]["effective_environment"]
     if settings["AzureAd__TenantId"] != target["tenant_id"] or (
         settings["Search__Endpoint"].rstrip("/") != plane["search_endpoint"].rstrip("/")
@@ -1641,12 +1667,23 @@ def plane_bindings(plane: dict[str, Any]) -> None:
         or settings["OpenAI__DeploymentName"] != target["chat_deployment"]
     ):
         raise BaselineError("ENDPOINT_BINDING")
+
+
+def plane_model_binding(plane: dict[str, Any]) -> None:
+    target = plane["target"]
     for role in ("chat", "embedding"):
         if (
             plane["models"][role]["resource_id"]
             != target["ai_resource_id"] + "/deployments/" + target[f"{role}_deployment"]
         ):
-            raise BaselineError("RESOURCE_BINDING")
+            raise binding_refusal(
+                "RESOURCE_BINDING",
+                plane["models"][role]["resource_id"],
+                target["ai_resource_id"]
+                + "/deployments/"
+                + target[f"{role}_deployment"],
+                f"{role} model resource id against target",
+            )
         if plane["external_state"]["rai"][role]["name"] != plane["models"][role][
             "properties"
         ].get("raiPolicyName"):
@@ -1664,7 +1701,9 @@ PLANE_STEPS: tuple[tuple[str, Callable[[dict[str, Any]], None]], ...] = (
     ("documents", plane_documents),
     ("models", plane_models),
     ("configuration", plane_configuration),
-    ("bindings", plane_bindings),
+    ("app_binding", plane_app_binding),
+    ("endpoint_binding", plane_endpoint_binding),
+    ("model_binding", plane_model_binding),
 )
 
 
