@@ -20,8 +20,22 @@ ZERO = "00000000-0000-0000-0000-000000000000"
 SP_FIELDS = (*e.SP_FIELDS, "appOwnerOrganizationId")
 
 
-def fail(code: str = "AUTHORITY_UNOBSERVABLE") -> None:
-    raise b.BaselineError(code)
+def fail(code: str = "AUTHORITY_UNOBSERVABLE", detail: str = "") -> None:
+    error = b.BaselineError(code)
+    error.detail = detail
+    raise error
+
+
+def scope_kind(scope: Any) -> str:
+    """The kind of a scope, never its ids, for a refusal's detail."""
+    text = scope.lower() if isinstance(scope, str) else ""
+    if text in ("", "/"):
+        return "root" if text else "absent"
+    if "/providers/microsoft.management/managementgroups/" in text:
+        return "managementGroup"
+    if text.startswith("/subscriptions/"):
+        return "resource" if "/providers/" in text else "subscription-or-group"
+    return "other"
 
 
 def normalized_id(value: Any) -> str:
@@ -770,7 +784,12 @@ def arm_authority(
                 ) not in normalized_scopes or not inherited(
                     props["scope"], scope, scopes
                 ):
-                    fail("AUTHORITY_SCOPE_BINDING")
+                    fail(
+                        "AUTHORITY_SCOPE_BINDING",
+                        f"{kind} at {scope_kind(props.get('scope'))} listed at "
+                        f"{scope_kind(scope)}; principal "
+                        f"{props.get('principalType')}",
+                    )
                 identity = b.text(record["id"])
                 if normalized_id(authorization_id(identity, kind)) != normalized_id(
                     props["scope"]
