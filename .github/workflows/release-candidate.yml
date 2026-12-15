@@ -445,6 +445,54 @@ jobs:
                                 hashlib.sha256(path.read_bytes()).hexdigest() + '\n')
           PY
 
+  # An unapproved release must not hold the shared lease past the evidence
+  # it would use. While conditional-production waits for the demo
+  # approval, this job watches it; at the evaluation's own expiry
+  # (release_evidence.expires_at, at most two hours, eval/gate.py) it
+  # cancels the run if that job has not started, which frees the lease.
+  # The approval is unchanged: approving in time starts the production
+  # leg as before, and this job ends as soon as it has started. It
+  # carries no environment and uploads nothing, so the approval proof's
+  # single demo job and single review owner stay as they are.
+  expire-unapproved:
+    needs: [changes, release-summary, approval-capture]
+    if: >-
+      always() && !failure() && !cancelled() &&
+      github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && !github.event.act &&
+      needs.release-summary.result == 'success' && needs.approval-capture.result == 'success'
+    runs-on: ${{ vars.RUNNER_LABEL || 'ubuntu-latest' }}
+    timeout-minutes: 125
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-evaluation
+          path: evidence
+
+      - name: Cancel the run if the approval does not come in time
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          expires="$(jq -er .release_evidence.expires_at evidence/evaluation.json)"
+          deadline=$(( $(date -d "$expires" +%s) - 120 ))
+          echo "The evaluation expires at $expires; an unapproved run is cancelled two minutes before."
+          while :; do
+            state="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
+              --jq '[.jobs[] | select(.name == "release / conditional-production") | .status][0] // "absent"')"
+            case "$state" in
+              waiting|queued|pending|absent) ;;
+              *) echo "The production leg has started ($state); nothing to expire."; exit 0 ;;
+            esac
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              echo "::warning::No demo approval before the evaluation's expiry: cancelling the run to free the shared lease. Start a new release."
+              gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/cancel"
+              exit 0
+            fi
+            sleep 60
+          done
+
   conditional-production:
     needs: [changes, release-summary, approval-capture]
     if: >-

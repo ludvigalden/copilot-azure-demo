@@ -214,7 +214,11 @@ concurrency of its own:
   its parent and validates everything through `ci.yml`. Its single
   release policy promotes one thing, the app image: staging, the evaluation gate, a summary, then the container
   app update to the verified digest behind the demo environment's
-  approval. Before any of that, its `infra-current` job plans both
+  approval. That approval holds the shared lease while it waits, and
+  the evaluation it applies expires two hours after it was made, so an
+  `expire-unapproved` job cancels an unapproved run shortly before then
+  and frees the lease; start a new release. Before any of that, its
+  `infra-current` job plans both
   planes read-only and stops the release unless both plans are empty,
   so a release never waits on unapplied Terraform. A push that changes
   the infrastructure promotes nothing here: the Infra run of the same
