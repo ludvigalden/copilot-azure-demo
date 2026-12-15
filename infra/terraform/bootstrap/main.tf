@@ -241,3 +241,50 @@ resource "azuread_application_federated_identity_credential" "cd_staging_ids" {
   issuer         = "https://token.actions.githubusercontent.com"
   subject        = "repo:ludvigalden@30798446/copilot-azure-demo@1399509581:environment:staging"
 }
+
+# The release's approval capture inventories who holds access at every
+# scope above the application: the management groups up to the tenant root
+# and the subscription. These are the reads it makes there, and nothing
+# else: no resource reads, no writes, no data actions. Assigned at the
+# tenant root so the subscription's whole ancestry is visible; it lets the
+# CD identity list role, deny and PIM assignments and role definitions
+# everywhere below the root, but read no resource itself.
+#
+# Applying it needs Owner or User Access Administrator at the tenant root
+# (a Global Administrator's elevated access, removed again afterwards):
+# scripts/apply-authority-reader.sh does it, pinned to one commit, and
+# docs/authority-reader.md explains it.
+locals {
+  tenant_root_group = "/providers/Microsoft.Management/managementGroups/${data.azurerm_client_config.current.tenant_id}"
+}
+
+resource "azurerm_role_definition" "cd_authority_reader" {
+  count       = var.authority_reader ? 1 : 0
+  name        = "${var.prefix}-authority-reader"
+  scope       = local.tenant_root_group
+  description = "Reads who holds access above the ${var.prefix} resource groups, for the release's approval capture. Read-only."
+
+  permissions {
+    actions = [
+      "Microsoft.Management/getEntities/action",
+      "Microsoft.Management/managementGroups/read",
+      "Microsoft.Resources/subscriptions/read",
+      "Microsoft.Authorization/roleAssignments/read",
+      "Microsoft.Authorization/denyAssignments/read",
+      "Microsoft.Authorization/roleDefinitions/read",
+      "Microsoft.Authorization/roleAssignmentScheduleInstances/read",
+      "Microsoft.Authorization/roleEligibilityScheduleInstances/read",
+      "Microsoft.ManagedServices/registrationAssignments/read",
+    ]
+  }
+
+  assignable_scopes = [local.tenant_root_group]
+}
+
+resource "azurerm_role_assignment" "cd_authority_reader" {
+  count              = var.authority_reader ? 1 : 0
+  scope              = local.tenant_root_group
+  role_definition_id = azurerm_role_definition.cd_authority_reader[0].role_definition_resource_id
+  principal_id       = azuread_service_principal.cd.object_id
+  principal_type     = "ServicePrincipal"
+}

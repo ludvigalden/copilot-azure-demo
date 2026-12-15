@@ -3759,3 +3759,103 @@ def test_a_missing_workload_principal_refuses_as_a_baseline_error(prospective_ro
             captured["app"],
             captured["external_state"],
         )
+
+
+BOOTSTRAP = Path(__file__).resolve().parents[2] / "infra/terraform/bootstrap/main.tf"
+CD_PRINCIPAL = "cdcdcdcd-cdcd-cdcd-cdcd-cdcdcdcdcdcd"
+
+
+def authority_reader_actions():
+    """The actions infra/terraform/bootstrap grants the authority reader."""
+    text = BOOTSTRAP.read_text()
+    block = text.split('resource "azurerm_role_definition" "cd_authority_reader"')[1]
+    return re.findall(r'"([^"]+)"', block.split("actions = [")[1].split("]")[0])
+
+
+def assign_above(h, scope, role_id):
+    """Add an assignment at scope that every inventoried scope inherits."""
+    suffix = "abababab-abab-abab-abab-abababababab"
+    record = {
+        "id": scope.rstrip("/")
+        + "/providers/Microsoft.Authorization/roleAssignments/"
+        + suffix,
+        "name": suffix,
+        "type": "Microsoft.Authorization/roleAssignments",
+        "properties": {
+            "scope": scope,
+            "principalId": CD_PRINCIPAL,
+            "principalType": "ServicePrincipal",
+            "roleDefinitionId": role_id,
+        },
+    }
+    for path, body in h["responses"].items():
+        if path.endswith("/providers/Microsoft.Authorization/roleAssignments"):
+            body["value"].append(copy.deepcopy(record))
+    return record["id"]
+
+
+@pytest.mark.parametrize("defined_at", ["root", "subscription"])
+def test_actual_capture_accepts_the_bootstrap_authority_reader(
+    prospective_route, defined_at
+):
+    """The custom reader role at the tenant root is inventoried, not refused."""
+    h = prospective_route
+    target = h["targets"]["staging"]
+    root = "/providers/Microsoft.Management/managementGroups/" + target["tenant_id"]
+    actions = authority_reader_actions()
+    assert len(actions) == 9 and all(a.endswith(("/read", "/action")) for a in actions)
+    role_id = (
+        (
+            root
+            if defined_at == "root"
+            else "/subscriptions/" + target["subscription_id"]
+        )
+        + "/providers/Microsoft.Authorization/roleDefinitions/"
+        + CD_PRINCIPAL
+    )
+    h["responses"][role_id] = {
+        "id": role_id,
+        "type": "Microsoft.Authorization/roleDefinitions",
+        "properties": {
+            "roleName": "copaz-authority-reader",
+            "description": "",
+            "type": "CustomRole",
+            "assignableScopes": [root],
+            "permissions": [
+                {
+                    "actions": actions,
+                    "notActions": [],
+                    "dataActions": [],
+                    "notDataActions": [],
+                }
+            ],
+        },
+    }
+    assignment = assign_above(h, root, role_id)
+    captured = b.AzureCapture(b.Deadline(2400, lambda: 0)).capture(target)
+    arm = captured["authority"]["arm"]
+    assert assignment in {x["id"] for x in arm["assignments"]}
+    assert role_id in {x["id"] for x in arm["roles"]}
+
+
+def test_actual_capture_refuses_a_leftover_elevation(prospective_route):
+    """An elevated Global Administrator's access at / stops the capture."""
+    h = prospective_route
+    assign_above(
+        h,
+        "/",
+        "/providers/Microsoft.Authorization/roleDefinitions/"
+        "18d7d88d-d35e-4fb5-a5c3-7773c20a72d9",
+    )
+    with pytest.raises(b.BaselineError, match="AUTHORITY_SCOPE_BINDING"):
+        b.AzureCapture(b.Deadline(2400, lambda: 0)).capture(h["targets"]["staging"])
+
+
+def test_bootstrap_plans_the_authority_reader_by_default():
+    """Main plans the role as wanted, so applied it is neither drift nor removed."""
+    variables = (BOOTSTRAP.parent / "variables.tf").read_text()
+    block = variables.split('variable "authority_reader"')[1].split("}")[0]
+    assert re.search(r"default\s*=\s*true", block)
+    script = (BOOTSTRAP.parents[3] / "scripts/apply-authority-reader.sh").read_text()
+    assert "authority_reader=true" in script
+    assert "create azurerm_role_definition.cd_authority_reader[0]" in script
