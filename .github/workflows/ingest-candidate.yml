@@ -263,7 +263,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          expires="$(jq -er .expires_at evidence/evaluation.json)"
+          expires="$(jq -er .release_evidence.expires_at evidence/evaluation.json)"
           deadline=$(( $(date -d "$expires" +%s) - 120 ))
           echo "The evaluation expires at $expires; an unapproved run is cancelled two minutes before."
           while :; do
