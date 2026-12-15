@@ -3856,6 +3856,6 @@ def test_bootstrap_plans_the_authority_reader_by_default():
     variables = (BOOTSTRAP.parent / "variables.tf").read_text()
     block = variables.split('variable "authority_reader"')[1].split("}")[0]
     assert re.search(r"default\s*=\s*true", block)
-    script = (BOOTSTRAP.parents[2] / "scripts/apply-authority-reader.sh").read_text()
+    script = (BOOTSTRAP.parents[3] / "scripts/apply-authority-reader.sh").read_text()
     assert "authority_reader=true" in script
     assert "create azurerm_role_definition.cd_authority_reader[0]" in script
