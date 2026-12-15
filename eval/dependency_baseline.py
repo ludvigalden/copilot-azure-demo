@@ -120,6 +120,18 @@ class SafeRedirect(urllib.request.HTTPRedirectHandler):
         return redirected
 
 
+def error_code(failure: urllib.error.HTTPError) -> str:
+    """ARM's machine-readable error code, if the body carries a plain one."""
+    try:
+        body = json.loads(failure.read(4096))
+        code = body["error"]["code"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+    return (
+        code if isinstance(code, str) and re.fullmatch(r"[A-Za-z]{1,64}", code) else ""
+    )
+
+
 def request_bytes(
     url: str,
     headers: dict[str, str],
@@ -141,6 +153,13 @@ def request_bytes(
         parsed = urllib.parse.urlsplit(url)
         tail = "/".join(parsed.path.rstrip("/").split("/")[-2:])
         error.detail = f"HTTP {failure.code} from {parsed.netloc} .../{tail}"
+        code = error_code(failure)
+        if code:
+            error.detail += f" ({code})"
+        if "/providers/Microsoft.Authorization/" in parsed.path:
+            head = parsed.path.split("/providers/Microsoft.Authorization/")[0]
+            kind = "root" if not head else head.strip("/").split("/")[0].lower()
+            error.detail += f" at scope kind {kind}"
         raise error from None
     except (OSError, ValueError, urllib.error.URLError, http.client.HTTPException):
         raise BaselineError("REMOTE_UNAVAILABLE") from None

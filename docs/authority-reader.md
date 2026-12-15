@@ -59,9 +59,11 @@ elevation is removed on every exit, including a failure in a later step:
    assignment, and runs `scripts/plan-guard.py` over it.
 4. It applies exactly that plan, then plans again and requires no
    changes.
-5. It removes the elevation, then checks that the signed-in user can no
-   longer read role assignments at `/`, which only a missing assignment
-   at `/` explains.
+5. It removes the elevation, then checks, with a few retries, that the
+   list of role assignments at `/` (inherited and group assignments
+   included) holds none for the signed-in user. Azure still lets the user
+   list there without a role, so the check reads the list and does not
+   wait for a refusal.
 
 The role definition and its assignment are the only changes. Any other
 difference between bootstrap and its state stops the script before the
