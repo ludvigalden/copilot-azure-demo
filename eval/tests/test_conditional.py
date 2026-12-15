@@ -3920,3 +3920,31 @@ def test_the_release_entrypoint_lets_only_the_expiry_job_cancel():
         if (job.get("permissions") or {}).get("actions") == "write"
     ]
     assert writers == ["expire-unapproved"]
+
+
+@pytest.mark.parametrize(
+    "code,projected",
+    [("AadPremiumLicenseRequired", True), ("InvalidFilter", False), ("", False)],
+)
+def test_unlicensed_pim_reads_as_no_schedules_and_nothing_else_does(
+    prospective_route, monkeypatch, code, projected
+):
+    """Only ARM's licence refusal for the PIM reads means "no schedules"."""
+    h = prospective_route
+    transport = h["transport"]
+
+    def answer(url, headers, deadline, method="GET", body=None, limit=b.PAGE_BYTES):
+        if url.split("?", 1)[0].endswith("ScheduleInstances"):
+            error = b.BaselineError("REMOTE_UNAVAILABLE")
+            error.detail = "HTTP 400 from management.azure.com .../schedule" + (
+                f" ({code})" if code else ""
+            )
+            raise error
+        return transport(url, headers, deadline, method=method, body=body, limit=limit)
+
+    monkeypatch.setattr(b, "request_bytes", answer)
+    if projected:
+        capture_authority_route(h)
+    else:
+        with pytest.raises(b.BaselineError, match="^AUTHORITY_READ_DENIED$"):
+            capture_authority_route(h)
