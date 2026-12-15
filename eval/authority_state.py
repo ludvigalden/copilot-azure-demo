@@ -762,6 +762,7 @@ def arm_authority(
     known = subject_types(subjects)
     first_listed: dict[str, str] = {}
     first_scope: dict[str, str] = {}
+    spelled: dict[str, str] = {}
     subscription = next(
         x.split("/")[2] for x in scopes if re.fullmatch(r"/subscriptions/[^/]+", x)
     )
@@ -878,8 +879,21 @@ def arm_authority(
                         )
                     }
                     role = props["roleDefinitionId"]
+                    same_role = comparable(
+                        {"roleDefinitionId": role}, scope, subscription
+                    )["roleDefinitionId"]
                     if role not in definitions:
-                        definitions[role] = role_definition(obs, role, scopes)
+                        fetched = role_definition(obs, role, scopes)
+                        known_as = spelled.get(same_role)
+                        if known_as is None:
+                            spelled[same_role] = role
+                            definitions[role] = fetched
+                        elif {**fetched, "id": ""} != {
+                            **definitions[known_as],
+                            "id": "",
+                        }:
+                            # One role spelled two ways must be one definition.
+                            fail("AUTHORITY_ROLE_BINDING")
                 else:
                     b.exact(
                         props,
@@ -976,7 +990,7 @@ def arm_authority(
                         f"again at {scope_kind(scope)}; differing fields: "
                         + ", ".join(differing),
                     )
-                destination[identity] = projection
+                destination.setdefault(identity, projection)
                 first_listed.setdefault(identity, scope_kind(scope))
                 first_scope.setdefault(identity, scope)
                 ids.append(identity)
