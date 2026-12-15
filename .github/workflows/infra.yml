@@ -9,15 +9,26 @@ on:
       - "infra/terraform/main/**"
       - ".github/workflows/infra.yml"
       - ".github/workflows/infra-candidate.yml"
+      - "scripts/terraform-inputs.py"
+      - "scripts/plan-guard.py"
   workflow_dispatch:
     inputs:
       release_candidate:
         description: >-
-          Release-candidate run: true applies the staging plan and
-          saves the demo plan for the release coordinator to apply;
-          false (default) stops after the plans.
+          Apply run: true applies staging, then applies the saved
+          production plan after the demo environment's approval; false
+          (default) plans both and stops.
         type: boolean
         default: false
+      expected_changes:
+        description: >-
+          Risky production changes this run expects, as "ACTION ADDRESS"
+          entries separated by semicolons (scripts/plan-guard.py), e.g.
+          "update azuread_application.api[0]". Empty: the production plan
+          stops on any deletion, replacement, or change to access,
+          identity, redirect addresses or secrets.
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -36,6 +47,7 @@ jobs:
       # `inputs` is empty on pull_request; a boolean input refuses the
       # resulting empty string and the run fails before any job starts.
       release_candidate: ${{ inputs.release_candidate == true }}
+      expected_changes: ${{ inputs.expected_changes || '' }}
     permissions:
       contents: read
       id-token: write

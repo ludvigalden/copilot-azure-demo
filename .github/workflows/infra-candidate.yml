@@ -1,24 +1,34 @@
 # Reusable-only body of the Infra entrypoint: workflow_call, no event
 # triggers and no concurrency of its own. The Infra entrypoint owns
 # the one shared-target lease, so this body never acquires one.
+#
+# Both planes take their Terraform inputs from scripts/terraform-inputs.py,
+# the one definition of what the main root is planned with. Staging plans
+# and applies first. Production is planned before any approval, in a job
+# that runs in the ungated staging environment under the same deployment
+# identity; the plan is shown whole in the run summary, checked by
+# scripts/plan-guard.py and saved privately. After the demo environment's
+# approval the apply job applies exactly that saved plan.
 name: Infra candidate
 
 on:
   workflow_call:
     inputs:
       release_candidate:
+        # Apply: staging at once, production after the demo approval.
+        # False plans both planes and stops.
         type: boolean
         default: false
-      candidate_sha256:
+      expected_changes:
+        # Risky production changes the run names as expected, as
+        # "ACTION ADDRESS" entries separated by semicolons (plan-guard.py).
         type: string
         default: ""
     outputs:
-      plan_hash:
-        value: ${{ jobs.terraform-demo.outputs.plan_hash }}
-      plan_saved:
-        value: ${{ jobs.terraform-demo.outputs.plan_saved }}
-      plan_metadata:
-        value: ${{ jobs.terraform-demo.outputs.plan_metadata }}
+      production_changes:
+        value: ${{ jobs.production-plan.outputs.changes }}
+      production_applied:
+        value: ${{ jobs.production-apply.outputs.applied }}
 
 permissions:
   contents: read
@@ -52,8 +62,8 @@ jobs:
         run: terraform validate
 
   # Staging plans and applies first: the same configuration proves itself
-  # against its own resource group and state key before production is planned at
-  # all.
+  # against its own resource group and state key before production is
+  # planned at all.
   terraform-staging:
     if: >-
       github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && (inputs.release_candidate ||
@@ -77,43 +87,23 @@ jobs:
       ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
       ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
       ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      TFSTATE_RESOURCE_GROUP: ${{ vars.TFSTATE_RESOURCE_GROUP }}
-      TFSTATE_STORAGE_ACCOUNT: ${{ vars.TFSTATE_STORAGE_ACCOUNT }}
-      TFSTATE_KEY: ${{ vars.TFSTATE_KEY || 'main.tfstate' }}
-      TF_VAR_prefix: ${{ vars.NAME_PREFIX }}
-      TF_VAR_shared_prefix: ${{ vars.SHARED_PREFIX }}
-      TF_VAR_index_name: ${{ vars.INDEX_NAME || 'kb' }}
-      TF_VAR_chat_deployment_name: ${{ vars.CHAT_DEPLOYMENT_NAME || 'chat' }}
-      TF_VAR_embedding_deployment_name: ${{ vars.EMBEDDING_DEPLOYMENT_NAME || 'embedding' }}
-      TF_VAR_shared_ai_account_key: ${{ secrets.SHARED_AI_ACCOUNT_KEY }}
-      TF_VAR_cd_principal_object_id: ${{ vars.CD_PRINCIPAL_OBJECT_ID }}
-      TF_VAR_owner_principal_object_id: ${{ vars.OWNER_PRINCIPAL_OBJECT_ID }}
-      TF_VAR_act_principal_object_id: ${{ vars.ACT_PRINCIPAL_OBJECT_ID }}
-      TF_VAR_extra_redirect_uris: ${{ vars.EXTRA_REDIRECT_URIS || '[]' }}
     steps:
       - uses: actions/checkout@v7
 
-      # Environment-scoped variables resolve only inside jobs carrying
-      # the environment, so the bindings are proven at step time and
-      # the job fails loudly rather than initialising a wrong or empty
-      # backend.
-      - name: Require the staging bindings
+      # Environment-scoped variables resolve only inside jobs carrying the
+      # environment, so the inputs are resolved at step time and the job
+      # fails loudly rather than initialising a wrong or empty backend.
+      - name: Resolve the staging inputs
+        working-directory: .
         env:
-          ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
-          ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
-          ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-          TFSTATE_RESOURCE_GROUP: ${{ vars.TFSTATE_RESOURCE_GROUP }}
-          TFSTATE_STORAGE_ACCOUNT: ${{ vars.TFSTATE_STORAGE_ACCOUNT }}
-          TF_VAR_prefix: ${{ vars.NAME_PREFIX }}
-          TF_VAR_shared_prefix: ${{ vars.SHARED_PREFIX }}
+          GITHUB_VARS: ${{ toJSON(vars) }}
+          SHARED_AI_ACCOUNT_KEY: ${{ secrets.SHARED_AI_ACCOUNT_KEY }}
         run: |
           : "${ARM_CLIENT_ID:?the staging environment must set AZURE_CLIENT_ID}"
           : "${ARM_TENANT_ID:?the staging environment must set AZURE_TENANT_ID}"
           : "${ARM_SUBSCRIPTION_ID:?the staging environment must set AZURE_SUBSCRIPTION_ID}"
-          : "${TFSTATE_RESOURCE_GROUP:?the staging environment must set TFSTATE_RESOURCE_GROUP}"
-          : "${TFSTATE_STORAGE_ACCOUNT:?the staging environment must set TFSTATE_STORAGE_ACCOUNT}"
-          : "${TF_VAR_prefix:?the staging environment must set NAME_PREFIX}"
-          : "${TF_VAR_shared_prefix:?the staging environment must set SHARED_PREFIX}"
+          python3 scripts/terraform-inputs.py staging \
+            --github-env "$GITHUB_ENV" --summary "$GITHUB_STEP_SUMMARY"
 
       - uses: azure/login@v2
         if: env.ACT != 'true'
@@ -150,6 +140,7 @@ jobs:
       - uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: 1.16.4
+          terraform_wrapper: false
 
       - name: Check formatting
         run: terraform fmt -check -recursive
@@ -169,29 +160,33 @@ jobs:
       - name: Validate
         run: terraform validate
 
+      # The guard reports on staging and stops nothing here: staging is
+      # where a change answers for itself first. Production stops below.
       - name: Plan
-        run: terraform plan -input=false -out=tfplan
+        run: |
+          terraform plan -input=false -out=tfplan
+          terraform show -json tfplan > plan.json
+          python3 ../../../scripts/plan-guard.py plan.json --label staging \
+            --summary "$GITHUB_STEP_SUMMARY" || true
 
-      # Only the release coordinator applies staging; a pull request
-      # never reaches this job, and a local run stops at the plan.
+      # Only an applying run applies staging; a pull request never reaches
+      # this job, and a local run stops at the plan.
       - name: Apply
-        if: >-
-          inputs.release_candidate && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' &&
-          env.ACT != 'true'
+        if: inputs.release_candidate && github.ref == 'refs/heads/main' && env.ACT != 'true'
         run: terraform apply -input=false -auto-approve tfplan
 
-  # Production is planned by a trusted job and applied later by the release
-  # coordinator from the saved plan — never from a plan re-computed at apply
-  # time.
-  terraform-demo:
+  # Production is planned before any approval: this job runs in the
+  # ungated staging environment, whose federated credential the same
+  # deployment identity trusts, and reads production's inputs from the
+  # repository's PRODUCTION_* variables. The saved plan is what the
+  # approval below applies; it is never computed again at apply time.
+  production-plan:
     needs: terraform-staging
     if: >-
       github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && (inputs.release_candidate ||
       github.event_name == 'workflow_dispatch') && !github.event.act
     runs-on: ${{ vars.RUNNER_LABEL || 'ubuntu-latest' }}
-    environment:
-      name: demo
-      url: https://${{ env.PUBLIC_HOSTNAME }}/
+    environment: staging
     permissions:
       contents: read
       id-token: write
@@ -207,49 +202,22 @@ jobs:
       ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
       ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
       ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      TFSTATE_RESOURCE_GROUP: ${{ vars.TFSTATE_RESOURCE_GROUP }}
-      TFSTATE_STORAGE_ACCOUNT: ${{ vars.TFSTATE_STORAGE_ACCOUNT }}
-      TFSTATE_KEY: ${{ vars.TFSTATE_KEY || 'main.tfstate' }}
-      TF_VAR_prefix: ${{ vars.NAME_PREFIX }}
-      TF_VAR_shared_prefix: ${{ vars.SHARED_PREFIX }}
-      TF_VAR_index_name: ${{ vars.INDEX_NAME || 'kb' }}
-      TF_VAR_chat_deployment_name: ${{ vars.CHAT_DEPLOYMENT_NAME || 'chat' }}
-      TF_VAR_embedding_deployment_name: ${{ vars.EMBEDDING_DEPLOYMENT_NAME || 'embedding' }}
-      TF_VAR_shared_ai_account_key: ${{ secrets.SHARED_AI_ACCOUNT_KEY }}
-      TF_VAR_cd_principal_object_id: ${{ vars.CD_PRINCIPAL_OBJECT_ID }}
-      TF_VAR_owner_principal_object_id: ${{ vars.OWNER_PRINCIPAL_OBJECT_ID }}
-      TF_VAR_act_principal_object_id: ${{ vars.ACT_PRINCIPAL_OBJECT_ID }}
-      TF_VAR_extra_redirect_uris: ${{ vars.EXTRA_REDIRECT_URIS || '[]' }}
-      TF_VAR_public_hostname: ${{ secrets.PUBLIC_HOSTNAME || '' }}
-      PUBLIC_HOSTNAME: ${{ secrets.PUBLIC_HOSTNAME }}
     outputs:
-      plan_hash: ${{ steps.plan.outputs.plan_hash }}
-      plan_saved: ${{ steps.save.outputs.saved }}
-      plan_metadata: ${{ steps.plan.outputs.plan_metadata }}
+      changes: ${{ steps.guard.outputs.changes }}
+      passed: ${{ steps.guard.outputs.passed }}
+      plan_metadata: ${{ steps.save.outputs.plan_metadata }}
+      backend: ${{ steps.save.outputs.backend }}
     steps:
       - uses: actions/checkout@v7
 
-      - name: Require the production bindings
+      - name: Resolve the production inputs
+        working-directory: .
         env:
-          ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
-          ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
-          ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-          TFSTATE_RESOURCE_GROUP: ${{ vars.TFSTATE_RESOURCE_GROUP }}
-          TFSTATE_STORAGE_ACCOUNT: ${{ vars.TFSTATE_STORAGE_ACCOUNT }}
-          TF_VAR_prefix: ${{ vars.NAME_PREFIX }}
-          TF_VAR_shared_prefix: ${{ vars.SHARED_PREFIX }}
-          TF_VAR_public_hostname: ${{ secrets.PUBLIC_HOSTNAME || '' }}
+          GITHUB_VARS: ${{ toJSON(vars) }}
+          PRODUCTION_PUBLIC_HOSTNAME: ${{ secrets.PRODUCTION_PUBLIC_HOSTNAME }}
         run: |
-          : "${ARM_CLIENT_ID:?the demo environment must set AZURE_CLIENT_ID}"
-          : "${ARM_TENANT_ID:?the demo environment must set AZURE_TENANT_ID}"
-          : "${ARM_SUBSCRIPTION_ID:?the demo environment must set AZURE_SUBSCRIPTION_ID}"
-          : "${TFSTATE_RESOURCE_GROUP:?the demo environment must set TFSTATE_RESOURCE_GROUP}"
-          : "${TFSTATE_STORAGE_ACCOUNT:?the demo environment must set TFSTATE_STORAGE_ACCOUNT}"
-          : "${TF_VAR_prefix:?the demo environment must set NAME_PREFIX}"
-          # An empty hostname drops the custom-domain resources from
-          # the plan and would drift-destroy them at apply; refuse to
-          # plan against production without it.
-          : "${TF_VAR_public_hostname:?the demo environment must set the PUBLIC_HOSTNAME secret}"
+          python3 scripts/terraform-inputs.py production \
+            --github-env "$GITHUB_ENV" --summary "$GITHUB_STEP_SUMMARY"
 
       - uses: azure/login@v2
         with:
@@ -260,9 +228,7 @@ jobs:
       - uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: 1.16.4
-
-      - name: Check formatting
-        run: terraform fmt -check -recursive
+          terraform_wrapper: false
 
       - name: Initialise
         run: |
@@ -275,46 +241,150 @@ jobs:
       - name: Validate
         run: terraform validate
 
+      # The whole plan goes into the run summary, where the approver reads
+      # it. Sensitive values render as "(sensitive value)"; the plan file
+      # itself, which can carry them, never leaves the private storage.
       - name: Plan
-        id: plan
-        env:
-          CANDIDATE_SHA256: ${{ inputs.candidate_sha256 }}
         run: |
           terraform plan -input=false -out=tfplan
-          # Sensitive values collapse to "(sensitive value)" in the
-          # rendered plan; the summary carries no cleartext.
-          terraform show -no-color tfplan >> "$GITHUB_STEP_SUMMARY"
-          plan_hash="$(sha256sum tfplan | cut -d' ' -f1)"
-          echo "plan_hash=$plan_hash" >> "$GITHUB_OUTPUT"
-          if [ -z "$CANDIDATE_SHA256" ]; then
-            CANDIDATE_SHA256="$(python3 ../../../scripts/plan-evidence.py candidate --source "$GITHUB_SHA" \
-              --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --components infra)"
-          fi
-          metadata="$(python3 ../../../scripts/plan-evidence.py create --source "$GITHUB_SHA" \
-            --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" \
-            --candidate "$CANDIDATE_SHA256" --plan tfplan --metadata plan-metadata.json)"
-          echo "plan_metadata=$metadata" >> "$GITHUB_OUTPUT"
-          printf '%s\n' "$metadata" | jq -r 'to_entries[] | "- Plan \(.key): \(.value)"' >> "$GITHUB_STEP_SUMMARY"
+          terraform show -json tfplan > plan.json
+          {
+            echo '### Production plan'
+            echo
+            echo '<details open><summary>terraform show</summary>'
+            echo
+            echo '```'
+            terraform show -no-color tfplan
+            echo '```'
+            echo
+            echo '</details>'
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
 
-      # The plan is saved into the same private storage account the state
-      # already lives in — not into a workflow artifact, which a public
-      # repository exposes anonymously and a plan file can carry cleartext.
+      - name: Guard the plan
+        id: guard
+        env:
+          EXPECTED_CHANGES: ${{ inputs.expected_changes }}
+        run: |
+          python3 ../../../scripts/plan-guard.py plan.json --label production \
+            --require-state --expected "$EXPECTED_CHANGES" \
+            --summary "$GITHUB_STEP_SUMMARY" --output "$GITHUB_OUTPUT"
+
+      # Saved into the private storage account the state lives in, not as
+      # a workflow artifact: a public repository exposes artifacts, and a
+      # plan file can carry cleartext.
       - name: Save the plan for the approved apply
         id: save
-        if: >-
-          inputs.release_candidate && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' &&
-          !github.event.act
+        if: inputs.release_candidate && steps.guard.outputs.changes == 'true'
         run: |
+          candidate="$(python3 ../../../scripts/plan-evidence.py candidate --source "$GITHUB_SHA" \
+            --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --components infra)"
+          metadata="$(python3 ../../../scripts/plan-evidence.py create --source "$GITHUB_SHA" \
+            --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" \
+            --candidate "$candidate" --plan tfplan --metadata plan-metadata.json)"
           plan_id="$(jq -er '.plan_id' plan-metadata.json)"
-          az storage blob upload \
-            --auth-mode login \
-            --account-name "$TFSTATE_STORAGE_ACCOUNT" \
-            --container-name tfstate \
-            --name "tfplans/$plan_id.tfplan" \
-            --file tfplan \
-            --overwrite false
-          az storage blob upload \
-            --auth-mode login --account-name "$TFSTATE_STORAGE_ACCOUNT" \
-            --container-name tfstate --name "tfplans/$plan_id.json" \
-            --file plan-metadata.json --overwrite false
-          echo "saved=true" >> "$GITHUB_OUTPUT"
+          az storage blob upload --auth-mode login --account-name "$TFSTATE_STORAGE_ACCOUNT" \
+            --container-name tfstate --name "tfplans/$plan_id.tfplan" --file tfplan --overwrite false
+          az storage blob upload --auth-mode login --account-name "$TFSTATE_STORAGE_ACCOUNT" \
+            --container-name tfstate --name "tfplans/$plan_id.json" --file plan-metadata.json --overwrite false
+          echo "plan_metadata=$metadata" >> "$GITHUB_OUTPUT"
+          backend="$(jq -cn --arg rg "$TFSTATE_RESOURCE_GROUP" --arg account "$TFSTATE_STORAGE_ACCOUNT" \
+            --arg key "$TFSTATE_KEY" '{resource_group: $rg, account: $account, key: $key}')"
+          echo "backend=$backend" >> "$GITHUB_OUTPUT"
+          {
+            echo
+            echo 'The demo approval applies exactly this saved plan, within two hours of planning:'
+            printf '%s\n' "$metadata" | jq -r 'to_entries[] | "- Plan \(.key): \(.value)"'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # After the demo environment's approval: the saved plan, downloaded,
+  # re-hashed and checked against the metadata the plan job published,
+  # then applied. Nothing is planned here.
+  production-apply:
+    needs: production-plan
+    if: >-
+      inputs.release_candidate && github.ref == 'refs/heads/main' && !github.event.act &&
+      needs.production-plan.outputs.changes == 'true' && needs.production-plan.outputs.passed == 'true'
+    runs-on: ${{ vars.RUNNER_LABEL || 'ubuntu-latest' }}
+    environment:
+      name: demo
+      url: ${{ vars.PRODUCTION_PUBLIC_URL || 'https://copilot-azure.demo.ludvigalden.com/' }}
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: infra-demo
+      cancel-in-progress: false
+    defaults:
+      run:
+        working-directory: infra/terraform/main
+    env:
+      ARM_USE_OIDC: "true"
+      ARM_USE_AZUREAD: "true"
+      ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      PLAN_METADATA: ${{ needs.production-plan.outputs.plan_metadata }}
+      BACKEND: ${{ needs.production-plan.outputs.backend }}
+    outputs:
+      applied: ${{ steps.apply.outputs.applied }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.16.4
+          terraform_wrapper: false
+
+      - name: Initialise the planned backend
+        run: |
+          : "${PLAN_METADATA:?the plan job published no plan metadata}"
+          : "${BACKEND:?the plan job published no backend}"
+          terraform init -input=false \
+            -backend-config="resource_group_name=$(jq -er .resource_group <<<"$BACKEND")" \
+            -backend-config="storage_account_name=$(jq -er .account <<<"$BACKEND")" \
+            -backend-config="key=$(jq -er .key <<<"$BACKEND")" \
+            -backend-config="use_oidc=true"
+
+      - name: Download the saved plan
+        run: |
+          account="$(jq -er .account <<<"$BACKEND")"
+          plan_id="$(jq -er .plan_id <<<"$PLAN_METADATA")"
+          az storage blob download --auth-mode login --account-name "$account" \
+            --container-name tfstate --name "tfplans/$plan_id.tfplan" --file tfplan --output none
+          az storage blob download --auth-mode login --account-name "$account" \
+            --container-name tfstate --name "tfplans/$plan_id.json" --file plan-metadata.json --output none
+
+      # The metadata the approver saw is the plan job's output; the saved
+      # blob must match it byte for byte, the plan file its hash, and the
+      # plan must still be fresh. Any mismatch stops before Terraform.
+      - name: Verify the saved plan
+        run: |
+          jq -n --argjson plan "$PLAN_METADATA" '{infrastructure_plan: $plan}' > approved.json
+          candidate="$(jq -er .candidate_sha256 <<<"$PLAN_METADATA")"
+          python3 ../../../scripts/plan-evidence.py verify --source "$GITHUB_SHA" \
+            --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" \
+            --candidate "$candidate" --plan tfplan --metadata plan-metadata.json \
+            --approved approved.json
+
+      - name: Apply the approved plan
+        id: apply
+        run: |
+          terraform apply -input=false tfplan
+          echo "applied=true" >> "$GITHUB_OUTPUT"
+
+      - name: Remove the consumed plan
+        if: success()
+        run: |
+          account="$(jq -er .account <<<"$BACKEND")"
+          plan_id="$(jq -er .plan_id <<<"$PLAN_METADATA")"
+          for suffix in tfplan json; do
+            az storage blob delete --auth-mode login --account-name "$account" \
+              --container-name tfstate --name "tfplans/$plan_id.$suffix" --delete-snapshots include
+          done

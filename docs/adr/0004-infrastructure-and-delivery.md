@@ -203,3 +203,35 @@ four model calls (ADR 0008). The 256-token completion limit applies to
 the answer call, which the release capture checks in the agent's
 prompts module. The chat deployment's capacity is raised to 20 so that
 those calls do not throttle the run.
+
+## Amendment — 2026-12-15: production applied by the Infra workflow
+
+Production Terraform was applied by hand from a workstation, with inputs
+copied from the workflows, and the two drifted apart. The Infra
+workflow now applies it:
+
+- **One definition of the inputs.** `scripts/terraform-inputs.py` names
+  where every variable and backend setting of `infra/terraform/main`
+  comes from in each plane. A test fails when the root gains a variable
+  the script neither passes nor lists as deliberately left at its
+  default.
+- **Planned before approval.** The production plan job runs in the
+  ungated `staging` environment, which the same deployment identity
+  trusts, and reads production's inputs from repository-level
+  `PRODUCTION_*` variables and secrets. A job in `demo` would wait for
+  approval before it could plan, so the approver would approve an
+  unseen plan.
+- **A guard on the plan.** `scripts/plan-guard.py` stops a plan with a
+  deletion, replacement or forget, a change to access (role
+  definitions and assignments, app role assignments, grants, owners,
+  federated credentials, credentials), an in-place identity,
+  redirect-address or secret change, or an empty prior state, unless
+  the run names each risky change in `expected_changes`. Staging runs
+  the same guard as a report.
+- **The approved apply.** The plan is shown whole in the run summary
+  and saved privately under the saved-plan freshness rules above. The
+  `demo` job verifies it and applies exactly it; it never plans again.
+
+The release's own approval (`conditional-production`) stays the only
+`demo` job in the release run, so infrastructure is applied in an Infra
+run before the app release that depends on it.

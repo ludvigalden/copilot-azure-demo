@@ -144,9 +144,11 @@ Every mutating step that would leave the staging scope — or touch
 production — is gated in the workflow files themselves, so the gate
 travels with the pipeline:
 
-- `infra.yml` applies staging only when the release coordinator calls
-  it; locally and on a manual dispatch it stops after the plan. The
-  production job and its plan skip themselves on a local run.
+- `infra.yml` applies staging only on a dispatch with
+  `release_candidate`; locally it stops after the staging plan. The
+  production plan and apply skip themselves on a local run, and
+  production applies only a saved plan, after the demo environment's
+  approval.
 - `app.yml` pushes the image to the registry and deploys staging only
   when the release coordinator calls it; a local build stays on the
   machine. Staging and production deploy CI's digest and only CI's
