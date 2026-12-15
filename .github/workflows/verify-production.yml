@@ -1,0 +1,54 @@
+# Prove a production release that is already live, without deploying.
+# Read-only: reads the production container app, calls its public URL and
+# holds one bot conversation. It writes nothing and takes no lease. It runs
+# in the `staging` environment like the capture probe, whose identity already
+# reads both planes; it does not use the `demo` approval.
+name: Verify production
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_run_id:
+        description: "The Release run whose approved candidate production should be running"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ${{ vars.RUNNER_LABEL || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    environment: staging
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-identity
+          run-id: ${{ inputs.release_run_id }}
+          github-token: ${{ github.token }}
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Production runs the approved image and answers
+        env:
+          PRODUCTION_PREFIX: ${{ vars.PRODUCTION_NAME_PREFIX }}
+        run: |
+          : "${PRODUCTION_PREFIX:?the production plane must set PRODUCTION_NAME_PREFIX}"
+          bash scripts/verify-production-release.sh evidence/candidate.json "$PRODUCTION_PREFIX" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Prove the production knowledge answer end to end
+        env:
+          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          BOT_NAME: ${{ format('{0}-bot', vars.PRODUCTION_NAME_PREFIX) }}
+          BOT_RESOURCE_GROUP: ${{ format('{0}-rg', vars.PRODUCTION_NAME_PREFIX) }}
+          EXPECTED_CITATION: printer.md
+        run: |
+          bash scripts/verify-bot-conversation.sh
