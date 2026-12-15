@@ -26,6 +26,36 @@ def fail(code: str = "AUTHORITY_UNOBSERVABLE", detail: str = "") -> None:
     raise error
 
 
+ROLE_DEFINITION_TAIL = re.compile(
+    r"(?:(/subscriptions/[^/]+))?/providers/microsoft\.authorization/roledefinitions/"
+    r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})",
+    re.IGNORECASE,
+)
+
+
+def comparable(
+    projection: dict[str, Any], listed_at: str, subscription: str
+) -> dict[str, Any]:
+    """Compare two listings of one assignment id, never to decide a role.
+
+    Azure spells a role definition id with the subscription prefix when the
+    assignment is listed from inside that subscription. Only that prefix, or
+    none, and only for our own subscription, is dropped; the guid is compared
+    exactly apart from letter case, and every other field stays as it is.
+    """
+    value = projection.get("roleDefinitionId")
+    match = ROLE_DEFINITION_TAIL.fullmatch(value) if isinstance(value, str) else None
+    if not match:
+        return projection
+    prefix, guid = match.groups()
+    if prefix is not None:
+        own = "/subscriptions/" + subscription.lower()
+        listed = listed_at.lower()
+        if prefix.lower() != own or not (listed == own or listed.startswith(own + "/")):
+            return projection
+    return projection | {"roleDefinitionId": guid.lower()}
+
+
 def scope_kind(scope: Any) -> str:
     """The kind of a scope, never its ids, for a refusal's detail."""
     text = scope.lower() if isinstance(scope, str) else ""
@@ -731,6 +761,10 @@ def arm_authority(
     inventories = []
     known = subject_types(subjects)
     first_listed: dict[str, str] = {}
+    first_scope: dict[str, str] = {}
+    subscription = next(
+        x.split("/")[2] for x in scopes if re.fullmatch(r"/subscriptions/[^/]+", x)
+    )
     for scope in scopes:
         root = f"{ARM}{scope}/providers/Microsoft.Authorization/"
         for schedule in (
@@ -922,7 +956,14 @@ def arm_authority(
                         for principal, groups in subjects.items()
                     }
                 projection["id"] = identity
-                if identity in destination and destination[identity] != projection:
+                if (
+                    identity in destination
+                    and destination[identity] != projection
+                    and comparable(
+                        destination[identity], first_scope[identity], subscription
+                    )
+                    != comparable(projection, scope, subscription)
+                ):
                     earlier = destination[identity]
                     differing = sorted(
                         k
@@ -937,6 +978,7 @@ def arm_authority(
                     )
                 destination[identity] = projection
                 first_listed.setdefault(identity, scope_kind(scope))
+                first_scope.setdefault(identity, scope)
                 ids.append(identity)
             inventories.append({"scope": scope, "kind": kind, "ids": sorted(ids)})
     return {
