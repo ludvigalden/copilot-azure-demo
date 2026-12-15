@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import contextlib
 import hashlib
 import http.client
@@ -1736,10 +1737,20 @@ def validate_baseline(document: dict[str, Any]) -> None:
 def compare_planes(
     baseline: dict[str, Any], capture: Callable[[dict[str, Any]], dict[str, Any]]
 ) -> str:
+    """Capture both planes at once and require each to equal the baseline.
+
+    The planes are independent reads, so they run side by side: a comparison
+    takes as long as the slower plane, not the sum. A capture error is raised
+    in plane order (staging first), then a difference in the same order.
+    """
     validate_baseline(baseline)
-    for name in ("staging", "production"):
-        expected = baseline["planes"][name]
-        actual = capture(expected["target"])
-        if canonical(actual) != canonical(expected):
+    names = ("staging", "production")
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(names)) as pool:
+        futures = [
+            pool.submit(capture, baseline["planes"][name]["target"]) for name in names
+        ]
+        actuals = [future.result() for future in futures]
+    for name, actual in zip(names, actuals, strict=True):
+        if canonical(actual) != canonical(baseline["planes"][name]):
             raise BaselineError("DEPENDENCY_DRIFT")
     return digest(canonical(baseline["planes"]))

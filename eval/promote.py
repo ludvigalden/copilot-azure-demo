@@ -295,6 +295,9 @@ def evaluate(
             os.environ[produce.DEFAULT_KEY_ENV] = previous
 
 
+NOT_RUN = "not_run_no_refresh"
+
+
 def promote(
     originals: tuple[bytes, bytes, bytes],
     imported: bytes,
@@ -354,7 +357,14 @@ def promote(
     result = baseline.object_json(result_raw)
     if freshness.classify(result, candidate, now()).state != freshness.State.CURRENT:
         raise baseline.BaselineError("REFRESH_EVIDENCE_REJECTED")
-    comparison_after = baseline.compare_planes(document, capture)
+    # Without a re-evaluation nothing happens between the first comparison and
+    # the one right before the write except local checks lasting seconds, so
+    # the two in between would only repeat the first. They are not run and are
+    # recorded as such; with a re-evaluation (minutes of it) all four run. The
+    # comparison right before the write always runs.
+    comparison_after = (
+        baseline.compare_planes(document, capture) if refreshed else NOT_RUN
+    )
     supplement = {
         "schema": "ConditionalPromotionSupplementV1",
         "policy": POLICY,
@@ -371,7 +381,9 @@ def promote(
         "comparison_before": comparison_before,
         "comparison_after": comparison_after,
     }
-    comparison_immediate = baseline.compare_planes(document, capture)
+    comparison_immediate = (
+        baseline.compare_planes(document, capture) if refreshed else NOT_RUN
+    )
     supplement["comparison_before_persistence"] = comparison_immediate
     supplement["deployment_outcome"] = "not_attempted"
     supplement["final_write_boundary_comparison"] = "pending"

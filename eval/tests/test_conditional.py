@@ -7,6 +7,7 @@ import io
 import itertools
 import json
 import re
+import threading
 import traceback
 import types
 import urllib.error
@@ -378,10 +379,15 @@ def test_dependency_drift_during_persistence_stops_write(tmp_path, monkeypatch):
 def test_current_reuses_and_expired_refreshes_once(tmp_path, monkeypatch):
     values = unit(tmp_path, monkeypatch)
     result, events = execute(values)
-    assert events == ["capture"] * 6 + ["persist"] + ["capture"] * 2 + [
+    # No re-evaluation: only the first comparison and the one right before the
+    # write run (two planes each); the two between are recorded as not run.
+    assert events == ["capture"] * 2 + ["persist"] + ["capture"] * 2 + [
         ("mutate", values[1]["image"])
     ]
     assert result["refresh_count"] == 0
+    assert result["comparison_before"] == b.digest(b.canonical(values[3]["planes"]))
+    assert result["comparison_after"] == promote.NOT_RUN == "not_run_no_refresh"
+    assert result["comparison_before_persistence"] == promote.NOT_RUN
     assert result["original_evaluation_sha256"] == b.digest(b.canonical(values[0]))
     for key in ("started_at", "completed_at", "expires_at"):
         original = values[0]["release_evidence"][key]
@@ -398,23 +404,77 @@ def test_current_reuses_and_expired_refreshes_once(tmp_path, monkeypatch):
         ("mutate", values[1]["image"]),
     ]
     assert result["refresh_count"] == 1
+    # A refresh run still makes all four comparisons, none recorded as not run.
+    for key in (
+        "comparison_before",
+        "comparison_after",
+        "comparison_before_persistence",
+    ):
+        assert result[key] == b.digest(b.canonical(values[3]["planes"]))
 
 
-@pytest.mark.parametrize("drift_at", [1, 2, 3, 4, 5, 6, 7, 8])
-def test_drift_at_every_comparison_stops_write(tmp_path, monkeypatch, drift_at):
+def expire_evaluation(values):
+    from datetime import datetime
+
+    for key in ("started_at", "completed_at", "expires_at"):
+        original = values[0]["release_evidence"][key]
+        values[0]["release_evidence"][key] = (
+            datetime.fromisoformat(original) - timedelta(hours=3)
+        ).isoformat()
+    values[6]["evaluation_sha256"] = b.digest(b.canonical(values[0]))
+
+
+@pytest.mark.parametrize(
+    ("refresh", "drift_at"),
+    [(False, n) for n in (1, 2, 3, 4)] + [(True, n) for n in range(1, 9)],
+)
+def test_drift_at_every_comparison_stops_write(
+    tmp_path, monkeypatch, refresh, drift_at
+):
+    """Each comparison captures both planes at once; a drift in any call stops."""
+    import threading
+
     values = unit(tmp_path, monkeypatch)
+    if refresh:
+        expire_evaluation(values)
     calls = []
+    lock = threading.Lock()
 
     def capture(target):
-        calls.append(target)
+        with lock:
+            calls.append(target)
+            drifted = len(calls) == drift_at
         plane = copy.deepcopy(values[3]["planes"]["staging"])
-        if len(calls) == drift_at:
+        if drifted:
             plane["documents"]["content_vector_sha256"] = "f" * 64
         return plane
 
+    events = []
     with pytest.raises(b.BaselineError, match="DEPENDENCY_DRIFT"):
-        execute(values, capture=capture)
-    assert len(calls) == drift_at
+        execute(
+            values,
+            capture=capture,
+            events=events,
+            producer=(lambda *_: pytest.fail("no refresh expected"))
+            if not refresh
+            else None,
+        )
+    # The comparison that found the drift had captured both planes.
+    assert len(calls) == 2 * ((drift_at + 1) // 2)
+    assert not any(isinstance(e, tuple) for e in events)
+
+
+def test_planes_are_captured_concurrently(tmp_path, monkeypatch):
+    import threading
+
+    values = unit(tmp_path, monkeypatch)
+    both = threading.Barrier(2, timeout=10)
+
+    def capture(target):
+        both.wait()  # only returns if the other plane is being captured at once
+        return copy.deepcopy(values[3]["planes"]["staging"])
+
+    execute(values, capture=capture)
 
 
 @pytest.mark.parametrize(
@@ -1328,13 +1388,9 @@ def test_full_cli_prospective_real_adapters(prospective_route, monkeypatch, expi
     supplement = json.loads((output / "supplement.json").read_bytes())
     assert supplement["refresh_count"] == int(expired)
     assert supplement["deployment_outcome"] == "not_attempted"
-    assert (
-        sum(
-            "/containerApps/" in url and "/authConfigs/" not in url
-            for url in h["events"]
-        )
-        == 10
-    )
+    assert sum(
+        "/containerApps/" in url and "/authConfigs/" not in url for url in h["events"]
+    ) == (10 if expired else 6)
     assert len(calls) == (2 * gate.GOLDEN_QUESTIONS + 1 if expired else 0)
     assert sum(c[:3] == ["az", "rest", "--method"] for c in h["commands"]) == int(
         expired
@@ -1372,13 +1428,16 @@ def test_real_adapter_identity_before_age_and_after_persistence(
     transport = h["transport"]
     output = h["tmp_path"] / "supplement"
     captures = 0
+    lock = threading.Lock()
 
     def drift(url, headers, deadline, method="GET", body=None, limit=b.PAGE_BYTES):
         nonlocal captures
         raw = transport(url, headers, deadline, method=method, body=body, limit=limit)
         if "/containerApps/" in url and "/authConfigs/" not in url:
-            captures += 1
-            if captures == (7 if final_boundary else 1):
+            with lock:
+                captures += 1
+                hit = captures == (3 if final_boundary else 1)
+            if hit:
                 assert (output / "supplement.json").exists() == final_boundary
                 response = b.object_json(raw)
                 response["properties"]["template"]["scale"]["maxReplicas"] += 1
@@ -2381,9 +2440,7 @@ def test_authority_actual_current_drift_before_release(prospective_route, fault,
     assert_no_release_work(h)
 
 
-@pytest.mark.parametrize(
-    "boundary", ["after_result", "before_persistence", "after_persistence"]
-)
+@pytest.mark.parametrize("boundary", ["after_persistence"])
 def test_authority_current_drift_at_final_boundaries(prospective_route, boundary):
     h = prospective_route
     bound = copy.deepcopy(h["values"][3])
@@ -2397,13 +2454,16 @@ def test_authority_current_drift_at_final_boundaries(prospective_route, boundary
     h["values"][6]["baseline_sha256"] = b.digest(b.canonical(bound))
     values = (*h["values"][:4], b.canonical(bound), *h["values"][5:])
     captures, events = [], []
-    drift_call = {"after_result": 3, "before_persistence": 5, "after_persistence": 7}[
-        boundary
-    ]
+    # CURRENT evidence compares twice: first, and right before the write
+    # (after the supplement is persisted). The drift hits the final one.
+    drift_call = {"after_persistence": 3}[boundary]
+    lock = threading.Lock()
 
     def capture(target):
-        captures.append(target)
-        if len(captures) == drift_call:
+        with lock:
+            captures.append(target)
+            hit = len(captures) == drift_call
+        if hit:
             credential = h["responses"][
                 "/v1.0/applications/" + af.API_OBJECT + "/federatedIdentityCredentials"
             ]["value"][0]
@@ -2417,8 +2477,8 @@ def test_authority_current_drift_at_final_boundaries(prospective_route, boundary
             producer=lambda *_: pytest.fail("CURRENT must not refresh"),
             events=events,
         )
-    assert len(captures) == drift_call
-    assert events == (["persist"] if boundary == "after_persistence" else [])
+    assert len(captures) == 2 * ((drift_call + 1) // 2)
+    assert events == ["persist"]
     assert_no_release_work(h)
 
 
