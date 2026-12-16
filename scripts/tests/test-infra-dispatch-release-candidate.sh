@@ -29,7 +29,9 @@ from pathlib import Path
 import yaml
 
 workflows = Path(sys.argv[1])
-FORWARD = "${{ inputs.release_candidate }}"
+# A push is always a release candidate (infra.yml then starts the app
+# release); a dispatch is one only when its release_candidate input says so.
+FORWARD = "${{ github.event_name == 'push' || inputs.release_candidate == true }}"
 
 failures = []
 
@@ -82,7 +84,8 @@ def run_checks(infra_text, candidate_text):
     forwarded = with_block.get("release_candidate") if isinstance(with_block, dict) else None
     check(forwarded == FORWARD,
           f"infra.yml: jobs.infra.with.release_candidate is "
-          f"{forwarded!r}, not the inputs context forwarding")
+          f"{forwarded!r}, not the inputs context forwarding "
+          "(a push is a candidate; a dispatch only when its input says so)")
 
     # 3. The callee still declares the input being forwarded to: a
     # with: key the body does not declare is dropped as silently as an
@@ -119,9 +122,18 @@ def drop_block_under(pattern, indent):
 
 
 def drop_with_block(text):
-    return text.replace(
-        "    with:\n      release_candidate: ${{ inputs.release_candidate }}\n",
-        "")
+    """Drop the forwarding line; the with: block keeps its other inputs."""
+    return text.replace("      release_candidate: " + FORWARD + "\n", "")
+
+
+def ignore_dispatch_flag(text):
+    """A forward that no longer reads the dispatch input drops the flag."""
+    return text.replace(FORWARD, "${{ github.event_name == 'push' }}")
+
+
+def ignore_push(text):
+    """A forward that no longer treats a push as a candidate."""
+    return text.replace(FORWARD, "${{ inputs.release_candidate == true }}")
 
 
 def mistype_dispatch_input(text):
@@ -139,7 +151,7 @@ candidate_text = (workflows / "infra-candidate.yml").read_text()
 # silent no-op.
 for name, text, pin in (
     ("infra.yml", infra_text,
-     "    with:\n      release_candidate: ${{ inputs.release_candidate }}\n"),
+     "      release_candidate: " + FORWARD + "\n"),
     ("infra.yml", infra_text, "        type: boolean\n"),
     ("infra.yml", infra_text, "  workflow_dispatch:\n"),
     ("infra-candidate.yml", candidate_text, "      release_candidate:\n"),
@@ -171,14 +183,18 @@ print(f"callee: infra-candidate.yml workflow_call declares release_candidate "
 # Mutation discrimination: each wiring regression must flip the verdict.
 mutations = 0
 for label, infra_mut, cand_mut, expected in (
-    ("with-block-removed", drop_with_block(infra_text), candidate_text,
-     "forwards no with"),
+    ("forward-removed", drop_with_block(infra_text), candidate_text,
+     "not the inputs context forwarding"),
     ("dispatch-input-undeleted", drop_dispatch_inputs(infra_text),
      candidate_text, "declares no release_candidate"),
     ("dispatch-input-mistyped", mistype_dispatch_input(infra_text),
      candidate_text, "type is"),
     ("callee-input-undeleted", infra_text, drop_callee_input(candidate_text),
      "no longer declares"),
+    ("dispatch-flag-ignored", ignore_dispatch_flag(infra_text), candidate_text,
+     "not the inputs context forwarding"),
+    ("push-not-a-candidate", ignore_push(infra_text), candidate_text,
+     "not the inputs context forwarding"),
 ):
     problems = run_checks(infra_mut, cand_mut)
     detected = any(expected in message for message in problems)

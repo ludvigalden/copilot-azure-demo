@@ -147,10 +147,28 @@ check(
     not local_uses(load("release-candidate.yml")) & set(WRAPPERS),
     "the release body calls a locked entrypoint instead of a body",
 )
+# The release body reaches only the CI and app bodies. Ingest and infra
+# keep their production legs in their own bodies, behind their own
+# wrappers on the same lease; the release body must not call them, or a
+# release would run a second copy of a leg that holds the lease already.
 check(
-    {"ingest-candidate.yml", "infra-candidate.yml"}
-    <= local_uses(load("release-candidate.yml")),
-    "the release body does not call the ingest and infra bodies directly",
+    local_uses(load("release-candidate.yml")) == {"ci.yml", "app.yml"},
+    "the release body calls "
+    f"{sorted(local_uses(load('release-candidate.yml')))}, not exactly ci.yml and app.yml",
+)
+check(
+    not local_uses(load("release-candidate.yml"))
+    & {"ingest-candidate.yml", "infra-candidate.yml"},
+    "the release body calls the ingest or infra body directly",
+)
+# The one hand-off from infra to the release goes through the release
+# entrypoint (a dispatch of release.yml), never by calling its body: the
+# dispatched run queues behind the infra run on the shared lease.
+infra_text = (workflows / "infra-candidate.yml").read_text()
+check(
+    "/actions/workflows/release.yml/dispatches" in infra_text
+    and "release-candidate.yml" not in infra_text,
+    "infra no longer starts the app release through the release entrypoint",
 )
 print(f"closure: {len(closure)} workflows, descendants lease-free, no same-run cycle")
 
@@ -166,9 +184,10 @@ check(
 )
 
 # 4. The holder's locked window from the release body's job DAG:
-# topological levels from needs. The deepest level is the promotion
-# legs under the protected demo environment — approval wait, pre-apply
-# recheck and mutation sit in the lease.
+# topological levels from needs. The deepest level is the conditional
+# production promotion under the protected demo environment — approval
+# wait, comparison and mutation sit in the lease. The infra and ingest
+# production legs live in their own bodies; each is behind demo too.
 body = load("release-candidate.yml")
 jobs = body.get("jobs") or {}
 check(
@@ -197,9 +216,8 @@ stages = sorted(
     if lvl == deepest and name != "expire-unapproved"
 )
 check(
-    {"deploy-production", "infra-apply", "ingest-production", "pp-production"}
-    <= set(stages),
-    f"the deepest stage is not the promotion legs: {stages}",
+    stages == ["conditional-production"],
+    f"the deepest stage is not the conditional promotion: {stages}",
 )
 check(
     levels["release-eval"] < levels["release-summary"] < deepest,
@@ -211,6 +229,16 @@ for name in stages:
     check(
         env_name == "demo",
         f"promotion job {name} does not run under the protected demo environment",
+    )
+for body_name, leg in (("infra-candidate.yml", "production-apply"), ("ingest-candidate.yml", "push")):
+    leg_job = (load(body_name).get("jobs") or {}).get(leg)
+    check(leg_job is not None, f"{body_name}: the production leg {leg} is missing")
+    env = (leg_job or {}).get("environment")
+    env_name = env.get("name") if isinstance(env, dict) else env
+    check(
+        env_name == "demo",
+        f"{body_name}: production leg {leg} does not run under the protected "
+        "demo environment",
     )
 print(f"holder window: {deepest + 1} derived stages, promotion = {stages}")
 
