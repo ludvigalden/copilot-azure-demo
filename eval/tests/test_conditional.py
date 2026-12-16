@@ -214,6 +214,7 @@ def unit(tmp_path, monkeypatch):
             "revision_suffix": "",
             "identity_settings": [],
             "runtime": None,
+            "outbound_vnet_subnet_id": None,
         },
         "models": {
             role: {
@@ -4106,3 +4107,65 @@ def test_the_app_resource_id_is_kept_in_the_targets_spelling(prospective_route):
     h["responses"][target["app_resource_id"]]["id"] = spelled
     captured = capture_authority_route(h)
     assert captured["app"]["resource_id"] == target["app_resource_id"]
+
+
+def capture_tickets_with(h, **properties):
+    tickets = h["responses"][h["targets"]["staging"]["tickets_resource_id"]]
+    tickets["properties"].pop("enableExtendedGroups", None)
+    tickets["properties"].update(properties)
+    return b.AzureCapture(b.Deadline(2400, lambda: 0)).capture(h["targets"]["staging"])
+
+
+@pytest.mark.parametrize(
+    ("properties", "recorded"),
+    [({}, None), ({"enableExtendedGroups": None}, None)]
+    + [({"enableExtendedGroups": v}, v) for v in (True, False)],
+)
+def test_storage_extended_groups_is_recorded_not_defaulted(
+    prospective_route, properties, recorded
+):
+    """Microsoft documents no default, so an omitted key records None, never false."""
+    captured = capture_tickets_with(prospective_route, **properties)
+    assert (
+        captured["authority"]["tickets"]["policy"]["enableExtendedGroups"] is recorded
+    )
+
+
+def test_storage_extended_groups_change_is_drift(prospective_route):
+    h = prospective_route
+    omitted = capture_tickets_with(h)["authority"]
+    for value in (True, False):
+        changed = capture_tickets_with(h, enableExtendedGroups=value)["authority"]
+        assert b.canonical(changed) != b.canonical(omitted)
+    assert b.canonical(
+        capture_tickets_with(h, enableExtendedGroups=None)["authority"]
+    ) == (b.canonical(omitted))
+
+
+@pytest.mark.parametrize("value", ["true", 1, {}, []])
+def test_storage_extended_groups_must_be_a_boolean(prospective_route, value):
+    with pytest.raises(b.BaselineError, match="^TICKETS_POLICY_UNOBSERVABLE$"):
+        capture_tickets_with(prospective_route, enableExtendedGroups=value)
+
+
+@pytest.mark.parametrize("omitted", ["m", "efConstruction", "efSearch"])
+def test_hnsw_parameters_with_a_documented_default_may_be_omitted(omitted):
+    definition = safe_index()
+    params = definition["vectorSearch"]["algorithms"][0]["hnswParameters"]
+    params.pop(omitted)
+    projected = b.index_projection(definition)
+    # Recorded as the documented default, so it equals the explicit form.
+    assert projected == b.index_projection(safe_index())
+
+
+def test_hnsw_metric_has_no_documented_default_and_must_be_present():
+    definition = safe_index()
+    definition["vectorSearch"]["algorithms"][0]["hnswParameters"].pop("metric")
+    with pytest.raises(b.BaselineError, match="^UNSUPPORTED_SCHEMA$"):
+        b.index_projection(definition)
+
+
+def test_hnsw_explicit_values_are_recorded_and_differ_from_the_default():
+    definition = safe_index()
+    definition["vectorSearch"]["algorithms"][0]["hnswParameters"]["m"] = 8
+    assert b.index_projection(definition) != b.index_projection(safe_index())

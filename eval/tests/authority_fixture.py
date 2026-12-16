@@ -69,6 +69,7 @@ def fixture(plane):
             "ipRules": [],
             "virtualNetworkRules": [],
         },
+        "enableExtendedGroups": None,
     }
     roles, assignments = [], []
     for index, (subject, scope) in enumerate(

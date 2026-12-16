@@ -490,3 +490,51 @@ def test_stored_noncanonical_identity_fails():
     result["managed_identity"]["userAssignedIdentities"] = {lowered: identities[key]}
     with pytest.raises(b.BaselineError, match="IDENTITY_UNOBSERVABLE"):
         b.validate_app(result)
+
+
+SUBNET = (
+    "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/net-rg"
+    "/providers/Microsoft.Network/virtualNetworks/vnet/subnets/egress"
+)
+
+
+@pytest.mark.parametrize(
+    "networking", ["absent", None, {}, {"outboundVnetSubnetId": None}]
+)
+def test_app_without_an_outbound_subnet_records_none(networking):
+    document = live_app("staging")
+    document["properties"].pop("networking", None)
+    if networking != "absent":
+        document["properties"]["networking"] = networking
+    assert b.app_projection(document)["outbound_vnet_subnet_id"] is None
+    assert canonical_projection(document) == canonical_projection(live_app("staging"))
+
+
+def test_outbound_subnet_is_recorded_and_its_change_fires_drift():
+    document = live_app("staging")
+    document["properties"]["networking"] = {"outboundVnetSubnetId": SUBNET}
+    assert b.app_projection(document)["outbound_vnet_subnet_id"] == SUBNET
+    assert canonical_projection(document) != canonical_projection(live_app("staging"))
+    other = live_app("staging")
+    other["properties"]["networking"] = {"outboundVnetSubnetId": SUBNET + "2"}
+    assert canonical_projection(other) != canonical_projection(document)
+
+
+@pytest.mark.parametrize(
+    "networking", [{"outboundVnetSubnetId": SUBNET, "other": 1}, "x", []]
+)
+def test_unknown_networking_shape_fails_closed(networking):
+    document = live_app("staging")
+    document["properties"]["networking"] = networking
+    with pytest.raises(b.BaselineError, match="^APP_UNOBSERVABLE$"):
+        b.app_projection(document)
+
+
+@pytest.mark.parametrize(
+    "subnet", ["", "not-an-id", SUBNET.replace("subnets/egress", "")]
+)
+def test_malformed_outbound_subnet_is_refused(subnet):
+    document = live_app("staging")
+    document["properties"]["networking"] = {"outboundVnetSubnetId": subnet}
+    with pytest.raises(b.BaselineError):
+        b.app_projection(document)
