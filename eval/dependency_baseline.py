@@ -505,8 +505,22 @@ def validate_identity(identity: Any) -> dict[str, Any]:
 HNSW_DEFAULTS = {"m": 4, "efConstruction": 400, "efSearch": 500}
 
 
+# Defaults Microsoft documents in the Container Apps API (Microsoft.App,
+# 2026-07-01 OpenAPI: Ingress `default` of external, allowInsecure and
+# transport; Scale "Defaults to 10 if not set", "300 seconds", "30 seconds";
+# Configuration "If no value if provided, this is the default" for Single).
+# An omitted key is recorded as that default, so the stored form is the
+# effective one and equals the explicit form. Keys with no documented
+# default stay required.
+INGRESS_DEFAULTS = {"external": False, "allowInsecure": False, "transport": "auto"}
+SCALE_DEFAULTS = {"maxReplicas": 10, "cooldownPeriod": 300, "pollingInterval": 30}
+ACTIVE_REVISIONS_DEFAULT = "Single"
+
+
 def validate_ingress(ingress: Any) -> dict[str, Any]:
     """Validate the live thirteen-key ARM ingress and canonicalize it."""
+    if isinstance(ingress, dict):
+        ingress = INGRESS_DEFAULTS | ingress
     exact(
         ingress,
         {
@@ -861,7 +875,8 @@ def app_projection(app: dict[str, Any]) -> dict[str, Any]:
     containers = properties["template"]["containers"]
     if (
         len(containers) != 1
-        or properties["configuration"]["activeRevisionsMode"] != "Single"
+        or configuration.get("activeRevisionsMode", ACTIVE_REVISIONS_DEFAULT)
+        != "Single"
     ):
         raise BaselineError("APP_UNOBSERVABLE")
     container = containers[0]
@@ -942,7 +957,10 @@ def app_projection(app: dict[str, Any]) -> dict[str, Any]:
     # Sub-projections are canonicalized before embedding so validate_app
     # re-validates exactly the stored form.
     ingress = validate_ingress(configuration["ingress"])
-    validate_scale(properties["template"]["scale"])
+    scale = properties["template"]["scale"]
+    if isinstance(scale, dict):
+        scale = SCALE_DEFAULTS | scale
+    validate_scale(scale)
     validate_resources(container["resources"])
     identity = validate_identity(app["identity"])
     if properties["latestReadyRevisionName"] != properties["latestRevisionName"]:
@@ -985,7 +1003,7 @@ def app_projection(app: dict[str, Any]) -> dict[str, Any]:
             "resources": container["resources"],
             "probes": container.get("probes", []),
         },
-        "scale": properties["template"]["scale"],
+        "scale": scale,
         "environment_id": text(properties.get("managedEnvironmentId")),
         "workload_profile": text(properties.get("workloadProfileName")),
         # ARM encodes an unset suffix as an explicit null; project it as
@@ -1515,6 +1533,15 @@ class AzureCapture:
             # so a later appearance or disappearance of the key is drift;
             # validate_configuration rules which absences are acceptable.
             configuration[name] = {key: resource["properties"].get(key) for key in keys}
+            # Microsoft documents publicNetworkAccess of the search service
+            # with "default": "Enabled" (Microsoft.Search 2025-05-01 OpenAPI);
+            # an omitted key is recorded as that default. The AI account
+            # documents none, so its absence stays refused.
+            if (
+                name == "search_configuration"
+                and configuration[name]["publicNetworkAccess"] is None
+            ):
+                configuration[name]["publicNetworkAccess"] = "Enabled"
             validate_configuration(configuration[name], name == "ai_configuration")
         url = search_endpoint + "/indexes/" + target["index_name"]
         definition = index_projection(

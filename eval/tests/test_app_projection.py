@@ -538,3 +538,76 @@ def test_malformed_outbound_subnet_is_refused(subnet):
     document["properties"]["networking"] = {"outboundVnetSubnetId": subnet}
     with pytest.raises(b.BaselineError):
         b.app_projection(document)
+
+
+def drop_path(document, path):
+    """Return a deep copy without the key at the tuple path."""
+    target = copy.deepcopy(document)
+    node = target
+    for key in path[:-1]:
+        node = node[key]
+    del node[path[-1]]
+    return target
+
+
+INGRESS = ("properties", "configuration", "ingress")
+SCALE = ("properties", "template", "scale")
+
+
+@pytest.mark.parametrize(
+    ("path", "default"),
+    [
+        (INGRESS + ("external",), False),
+        (INGRESS + ("allowInsecure",), False),
+        (INGRESS + ("transport",), "Auto"),
+        (SCALE + ("maxReplicas",), 10),
+        (SCALE + ("cooldownPeriod",), 300),
+        (SCALE + ("pollingInterval",), 30),
+        (("properties", "configuration", "activeRevisionsMode"), "Single"),
+    ],
+)
+def test_an_omitted_key_with_a_documented_default_equals_the_explicit_default(
+    path, default
+):
+    """Microsoft documents these defaults (Microsoft.App 2026-07-01 OpenAPI)."""
+    live = live_app("staging")
+    omitted = drop_path(live, path)
+    explicit = set_path(live, path, default)
+    assert canonical_projection(omitted) == canonical_projection(explicit)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        INGRESS + ("exposedPort",),
+        INGRESS + ("clientCertificateMode",),
+        INGRESS + ("targetPort",),
+        SCALE + ("minReplicas",),
+        SCALE + ("rules",),
+    ],
+)
+def test_an_omitted_key_without_a_documented_default_stays_refused(path):
+    with pytest.raises(b.BaselineError):
+        b.app_projection(drop_path(live_app("staging"), path))
+
+
+def test_recorded_defaults_still_drift_from_a_different_value():
+    live = live_app("staging")
+    omitted = drop_path(live, SCALE + ("maxReplicas",))
+    assert canonical_projection(omitted) != canonical_projection(
+        live
+    )  # live is 1, default 10
+    insecure = set_path(live, INGRESS + ("allowInsecure",), True)
+    assert canonical_projection(drop_path(live, INGRESS + ("allowInsecure",))) != (
+        canonical_projection(insecure)
+    )
+
+
+def test_multiple_active_revisions_is_still_refused():
+    document = set_path(
+        live_app("staging"),
+        ("properties", "configuration", "activeRevisionsMode"),
+        "Multiple",
+    )
+    with pytest.raises(b.BaselineError, match="^APP_UNOBSERVABLE$"):
+        b.app_projection(document)

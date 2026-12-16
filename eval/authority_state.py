@@ -1093,7 +1093,16 @@ def capture(
         target["subscription_id"],
     )
     account = obs.arm(tickets, "2025-01-01", "Microsoft.Storage/storageAccounts")
-    props = account["properties"]
+    props = dict(account["properties"])
+    # Microsoft documents two defaults here (Microsoft.Storage 2025-01-01
+    # OpenAPI): allowBlobPublicAccess "The default interpretation is false",
+    # and NetworkRuleSet.bypass "default": "AzureServices". An omitted key is
+    # recorded as that default. allowSharedKeyAccess (null, equivalent to true)
+    # and minimumTlsVersion (TLS 1.0) have defaults the policy refuses, so
+    # their absence stays refused.
+    props.setdefault("allowBlobPublicAccess", False)
+    if isinstance(props.get("networkAcls"), dict):
+        props["networkAcls"] = {"bypass": "AzureServices"} | props["networkAcls"]
     required = (
         "allowSharedKeyAccess",
         "allowBlobPublicAccess",

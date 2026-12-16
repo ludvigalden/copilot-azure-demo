@@ -3283,7 +3283,7 @@ def test_ai_required_configuration_key_absence_fails_closed(
 
 @pytest.mark.parametrize(
     "absent_key",
-    ["authOptions", "disableLocalAuth", "publicNetworkAccess"],
+    ["authOptions", "disableLocalAuth"],
 )
 def test_search_required_configuration_key_absence_fails_closed(
     prospective_route, absent_key
@@ -4169,3 +4169,74 @@ def test_hnsw_explicit_values_are_recorded_and_differ_from_the_default():
     definition = safe_index()
     definition["vectorSearch"]["algorithms"][0]["hnswParameters"]["m"] = 8
     assert b.index_projection(definition) != b.index_projection(safe_index())
+
+
+def search_without(h, key):
+    search = {k: v for k, v in h["plane"]["search_configuration"].items() if k != key}
+    return capture_with_arm_properties(h, search_properties=search)
+
+
+def test_search_public_network_access_defaults_to_enabled_when_omitted(
+    prospective_route,
+):
+    """Microsoft documents "default": "Enabled" for the search service."""
+    h = prospective_route
+    assert h["plane"]["search_configuration"]["publicNetworkAccess"] == "Enabled"
+    captured = search_without(h, "publicNetworkAccess")
+    assert captured["search_configuration"]["publicNetworkAccess"] == "Enabled"
+    assert captured == capture_with_arm_properties(h)
+
+
+def test_a_disabled_search_public_access_still_differs_from_the_default(
+    prospective_route,
+):
+    h = prospective_route
+    search = dict(h["plane"]["search_configuration"], publicNetworkAccess="Disabled")
+    captured = capture_with_arm_properties(h, search_properties=search)
+    assert captured["search_configuration"]["publicNetworkAccess"] == "Disabled"
+    assert captured != search_without(h, "publicNetworkAccess")
+
+
+def tickets_capture_without(h, *keys, network_keys=()):
+    tickets = h["responses"][h["targets"]["staging"]["tickets_resource_id"]]
+    for key in keys:
+        tickets["properties"].pop(key, None)
+    for key in network_keys:
+        tickets["properties"]["networkAcls"].pop(key, None)
+    return b.AzureCapture(b.Deadline(2400, lambda: 0)).capture(h["targets"]["staging"])
+
+
+def test_storage_documented_defaults_are_recorded_when_omitted(prospective_route):
+    """allowBlobPublicAccess false and networkAcls.bypass AzureServices."""
+    h = prospective_route
+    tickets = h["responses"][h["targets"]["staging"]["tickets_resource_id"]]
+    tickets["properties"]["networkAcls"]["bypass"] = "AzureServices"
+    explicit = b.AzureCapture(b.Deadline(2400, lambda: 0)).capture(
+        h["targets"]["staging"]
+    )
+    omitted = tickets_capture_without(
+        h, "allowBlobPublicAccess", network_keys=("bypass",)
+    )
+    policy = omitted["authority"]["tickets"]["policy"]
+    assert policy["allowBlobPublicAccess"] is False
+    assert policy["networkAcls"]["bypass"] == "AzureServices"
+    assert b.canonical(omitted) == b.canonical(explicit)
+
+
+@pytest.mark.parametrize(
+    "key", ["allowSharedKeyAccess", "minimumTlsVersion", "publicNetworkAccess"]
+)
+def test_storage_keys_without_an_acceptable_default_stay_required(
+    prospective_route, key
+):
+    """allowSharedKeyAccess (null = true) and TLS 1.0 are defaults the policy refuses."""
+    with pytest.raises(b.BaselineError):
+        tickets_capture_without(prospective_route, key)
+
+
+def test_storage_public_blob_access_true_is_still_refused(prospective_route):
+    h = prospective_route
+    tickets = h["responses"][h["targets"]["staging"]["tickets_resource_id"]]
+    tickets["properties"]["allowBlobPublicAccess"] = True
+    with pytest.raises(b.BaselineError, match="^TICKETS_POLICY_UNSUPPORTED$"):
+        b.AzureCapture(b.Deadline(2400, lambda: 0)).capture(h["targets"]["staging"])
