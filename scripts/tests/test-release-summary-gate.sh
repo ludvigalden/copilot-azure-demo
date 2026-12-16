@@ -1,34 +1,46 @@
 #!/bin/sh
-# Structural assertions on the release-summary gate in the Release workflow.
+# Structural and behavioural assertions on the release gate chain in the
+# Release workflow, as it is now: the release body (release-candidate.yml)
+# validates, checks Terraform is applied, builds and evaluates the app on
+# staging, binds the proofs to a release identity (release-summary), captures
+# the approval baseline, and promotes only from conditional-production behind
+# the demo environment. Infra and ingest production legs live in their own
+# bodies (see test-shared-target-serialization.sh).
 set -eu
 
 cd "$(git rev-parse --show-toplevel)"
 workflow=.github/workflows/release.yml
 body=.github/workflows/release-candidate.yml
 infra_body=.github/workflows/infra-candidate.yml
+app_workflow=.github/workflows/app.yml
 
 fail() {
     echo "FAIL: $1" >&2
     exit 1
 }
 
-[ -f "$workflow" ] || fail "$workflow is missing"
-[ -f "$body" ] || fail "$body is missing"
-[ -f "$infra_body" ] || fail "$infra_body is missing"
-app_workflow=.github/workflows/app.yml
-[ -f "$app_workflow" ] || fail "$app_workflow is missing"
+for f in "$workflow" "$body" "$infra_body" "$app_workflow"; do
+    [ -f "$f" ] || fail "$f is missing"
+done
 
 if python3 -c 'import yaml' >/dev/null 2>&1; then
     python3 - "$workflow" "$app_workflow" "$body" "$infra_body" <<'PY' || exit 1
+import itertools
+import json
+import os
 import re
+import subprocess
 import sys
+import tempfile
+from pathlib import Path
 
 import yaml
 
-with open(sys.argv[1]) as fh:
-    doc = yaml.safe_load(fh)
-with open(sys.argv[3]) as fh:
-    cand = yaml.safe_load(fh)
+doc = yaml.safe_load(Path(sys.argv[1]).read_text())
+app_text = Path(sys.argv[2]).read_text()
+app_doc = yaml.safe_load(app_text)
+cand = yaml.safe_load(Path(sys.argv[3]).read_text())
+infra_doc = yaml.safe_load(Path(sys.argv[4]).read_text())
 
 failures = []
 
@@ -39,599 +51,417 @@ def check(ok, message):
 
 
 jobs = cand.get("jobs") or {}
-required_jobs = [
-    "changes", "validate", "app-release", "ingest-release",
-    "infra-release", "pp-release", "release-summary",
-    "deploy-production", "infra-apply", "ingest-production",
-    "pp-production",
-]
-for name in required_jobs:
-    check(name in jobs, f"job '{name}' is missing")
+app_jobs = app_doc.get("jobs") or {}
 
-summary = jobs.get("release-summary") or {}
-summary_needs = summary.get("needs") or []
-if isinstance(summary_needs, str):
-    summary_needs = [summary_needs]
 
-# (a) the summary needs the changes job, so selection outputs resolve.
-check(
-    "changes" in summary_needs,
-    "release-summary does not need the changes job",
-)
-
-summary_if = str(summary.get("if") or "")
-summary_terms = [
-    "always()", "!failure()", "!cancelled()",
-    "needs.changes.result == 'success'",
-]
-for term in summary_terms:
-    check(
-        term in summary_if,
-        f"the release-summary condition lost {term!r}",
-    )
-
-selected_terms = {
-    "app": "needs.changes.outputs.app == 'true'",
-    "kb": "needs.changes.outputs.kb == 'true'",
-    "infra": "needs.changes.outputs.infra == 'true'",
-    "power_platform": "needs.changes.outputs.power_platform == 'true'",
-}
+def needs_of(job):
+    needs = job.get("needs") or []
+    return [needs] if isinstance(needs, str) else list(needs)
 
 
 def evaluate(expr, results, outputs, event="push", main=True, act=False,
-            failed=False, cancelled=False):
+             failed=False, cancelled=False):
     """Evaluate the gate subset of GitHub expressions.
 
     Job results and outputs come from the caller's maps; status
-    functions collapse to their skip-proof values. Only !, &&, ||, ==,
+    functions collapse to their given values. Only !, &&, ||, ==, !=,
     parentheses and string literals appear beyond the substitutions.
     """
-    body = expr.strip()
-    if body.startswith("${{") and body.endswith("}}"):
-        body = body[3:-2].strip()
-    body = re.sub(
+    text = expr.strip()
+    if text.startswith("${{") and text.endswith("}}"):
+        text = text[3:-2].strip()
+    text = re.sub(
         r"(?:needs\.)?([A-Za-z][\w-]*)\.result == 'success'",
         lambda m: str(results.get(m.group(1), True)),
-        body,
+        text,
     )
-    body = re.sub(
+    text = re.sub(
         r"(?:needs\.)?([A-Za-z][\w-]*)\.outputs\.([A-Za-z_]\w*) == 'true'",
         lambda m: str(outputs.get((m.group(1), m.group(2)), False)),
-        body,
+        text,
     )
-    body = body.replace("always()", "True")
-    body = body.replace("!failure()", str(not failed))
-    body = body.replace("!cancelled()", str(not cancelled))
-    body = body.replace("failure()", str(failed))
-    body = body.replace("cancelled()", str(cancelled))
-    body = body.replace("!github.event.act", str(not act))
-    body = body.replace("github.event_name", repr(event))
-    body = body.replace("github.ref", repr("refs/heads/main" if main else "refs/heads/topic"))
-    body = body.replace("!=", "\x00")
-    body = body.replace("!", " not ").replace("&&", " and ")
-    body = body.replace("||", " or ").replace("\x00", "!=")
+    text = text.replace("always()", "True")
+    text = text.replace("!failure()", str(not failed))
+    text = text.replace("!cancelled()", str(not cancelled))
+    text = text.replace("failure()", str(failed))
+    text = text.replace("cancelled()", str(cancelled))
+    text = text.replace("!github.event.act", str(not act))
+    text = text.replace("github.event_name", repr(event))
+    text = text.replace(
+        "github.ref", repr("refs/heads/main" if main else "refs/heads/topic")
+    )
+    text = text.replace("!=", "\x00")
+    text = text.replace("!", " not ").replace("&&", " and ")
+    text = text.replace("||", " or ").replace("\x00", "!=")
     for bad in ("import", "__", "lambda", "open(", "eval", "exec", "getattr"):
-        if bad in body:
+        if bad in text:
             raise SystemExit(f"unexpected construct in condition: {expr!r}")
-    # eval is safe as used here: builtins are stripped and dangerous
-    # constructs were rejected above, so only a plain boolean
-    # expression reaches it.
-    return bool(eval(body, {"__builtins__": {}}, {}))
+    # Builtins are stripped and dangerous constructs rejected above, so only a
+    # plain boolean expression reaches eval.
+    return bool(eval(text, {"__builtins__": {}}, {}))
 
 
-# (b) the summary runs exactly when at least one component is selected.
-outputs_false = {("changes", k): False for k in selected_terms}
-for name, term in selected_terms.items():
-    check(
-        term in summary_if,
-        f"the release-summary condition lost the {name} selection term",
-    )
-check(
-    not evaluate(summary_if, {"changes": True}, outputs_false),
-    "a workflow-only push would still run the release summary",
-)
-for name in selected_terms:
-    run = evaluate(
-        summary_if,
-        {"changes": True},
-        {("changes", name): True},
-    )
-    check(
-        run,
-        f"selecting only {name} would not run the release summary",
-    )
-
-# (c) the evidence gate sits in the summary, before the artifact
-# upload, and fails closed per selected component.
-steps = summary.get("steps") or []
-names = [str(s.get("name", "")) for s in steps]
-gate_names = [n for n in names if "Assert the selected components" in n]
-check(
-    len(gate_names) == 1,
-    "the summary has no single evidence-gate step",
-)
-upload_at = next(
-    (i for i, s in enumerate(steps) if "upload-artifact" in str(s.get("uses", ""))),
-    None,
-)
-gate_at = names.index(gate_names[0]) if gate_names else -1
-check(
-    upload_at is not None and 0 <= gate_at < upload_at,
-    "the evidence gate does not run before the artifact upload",
-)
-gate_step = steps[gate_at] if gate_names else {}
-gate_env = str(gate_step.get("env") or {})
-gate_run = str(gate_step.get("run") or "")
-gate_env_terms = [
-    "APP_DIGEST", "STAGING_READINESS", "STAGING_SMOKE",
-    "STAGING_E2E", "KB_COMMIT", "DOC_COUNT", "PLAN_HASH",
-    "PLAN_SAVED", "SOLUTION_VERSION", "PP_STAGING_STATUS",
-]
-for term in gate_env_terms:
-    check(term in gate_env, f"the evidence gate never reads {term}")
-gate_run_terms = [
-    '[ -n "$APP_DIGEST" ]', '"$STAGING_READINESS" = "true"',
-    '"$STAGING_SMOKE" = "pass"', '"$STAGING_E2E" = "pass"',
-    '[ -n "$KB_COMMIT" ]', '[ -n "$DOC_COUNT" ]',
-    '[ -n "$PLAN_HASH" ]', '"$PLAN_SAVED" = "true"',
-    '"$PP_STAGING_STATUS" != "not_configured"', "exit 1",
-]
-for term in gate_run_terms:
-    check(term in gate_run, f"the evidence gate lost {term!r}")
-
-# (d) the manifest names the selected components and their status.
-identity = next(
-    (s for s in steps if "release-identity.json" in str(s.get("run", ""))),
-    None,
-)
-check(identity is not None, "no step writes release-identity.json")
-identity_run = str(identity.get("run", "")) if identity else ""
-check(
-    "selected_components" in identity_run,
-    "the manifest does not record the selected components",
-)
-check(
-    "component_status" in identity_run
-    and '"skipped_not_selected"' in identity_run
-    and '"skipped_not_configured"' in identity_run,
-    "the manifest does not record per-component statuses",
-)
-
-# (e) every production leg is false while the summary is skipped, and
-# true behind a successful summary only when its component succeeded.
-production_legs = [
-    "deploy-production", "infra-apply", "ingest-production",
-    "pp-production",
-]
-for name in production_legs:
-    job = jobs.get(name) or {}
-    leg_if = str(job.get("if") or "")
-    check(
-        "needs.release-summary.result == 'success'" in leg_if,
-        f"the {name} condition lost the release-summary term",
-    )
-    check(
-        not evaluate(
-            leg_if,
-            {"release-summary": False, name: True},
-            {},
-        ),
-        f"the {name} leg would run while the release summary is skipped",
-    )
-
-# (e1) each production leg gates on the fail-closed summary and its own
-# selection output, never on a reusable-workflow call result whose
-# internally skipped jobs poison the caller-level needs-result, and it
-# keeps the demo environment binding.
-production_gates = {
-    "deploy-production": "app",
-    "infra-apply": "infra",
-    "ingest-production": "kb",
-    "pp-production": "power_platform",
-}
-for name, selector in production_gates.items():
-    job = jobs.get(name) or {}
-    leg_if = str(job.get("if") or "")
-    leg_needs = job.get("needs") or []
-    if isinstance(leg_needs, str):
-        leg_needs = [leg_needs]
-    gate_terms = [
-        "always()", "!failure()", "!cancelled()", "!github.event.act",
-        f"needs.changes.outputs.{selector} == 'true'",
-        "needs.release-summary.result == 'success'",
-    ]
-    for term in gate_terms:
-        check(
-            term in leg_if,
-            f"the {name} condition lost {term!r}",
-        )
-    poisoned_calls = [
-        "needs.app-release.result", "needs.ingest-release.result",
-        "needs.infra-release.result", "needs.pp-release.result",
-        "needs.validate.result",
-    ]
-    for term in poisoned_calls:
-        check(
-            term not in leg_if,
-            f"the {name} condition still gates on the reusable call {term}",
-        )
-    check(
-        "release-summary" in leg_needs and "changes" in leg_needs,
-        f"the {name} leg does not need the summary and the selection",
-    )
-    leg_env = job.get("environment") or {}
-    check(
-        leg_env.get("name") == "demo"
-        and str(leg_env.get("url") or "").startswith("https://"),
-        f"the {name} leg lost the demo environment binding",
-    )
-
-# (f) the app workflow's release legs gate on the trusted caller-event
-# expression, the dead workflow_call gate is gone, and the pull-request
-# build and the reusable-call trigger survive.
-with open(sys.argv[2]) as fh:
-    app_text = fh.read()
-app_doc = yaml.safe_load(app_text)
-app_jobs = app_doc.get("jobs") or {}
-trusted_gate = ("github.event_name != 'pull_request' "
-                "&& github.ref == 'refs/heads/main'")
-for leg in ("build-publish", "deploy-staging"):
-    leg_if = str((app_jobs.get(leg) or {}).get("if") or "")
-    check(
-        leg_if == trusted_gate,
-        f"the app {leg} condition is not the trusted caller-event gate",
-    )
-check(
-    "== 'workflow_call'" not in app_text,
-    "the dead workflow_call gate still appears in app.yml",
-)
-check(
-    "workflow_call" in app_text,
-    "the app workflow_call trigger is missing",
-)
-check(
-    "if: github.event_name == 'pull_request'" in app_text,
-    "the app pull-request build gate is missing",
-)
-
-# (g) the release workflow_dispatch declares the intentional release
-# input, and it defaults to false.
-on_block = doc.get(True) if True in doc else (doc.get("on") or {})
-dispatch_block = on_block.get("workflow_dispatch") or {}
-dispatch_inputs = dispatch_block.get("inputs") or {}
-release_app = dispatch_inputs.get("release_app") or {}
-check(
-    release_app.get("type") == "boolean",
-    "the release_app dispatch input is not a boolean",
-)
-check(
-    release_app.get("default") is False,
-    "the release_app dispatch input does not default to false",
-)
-release_kb = dispatch_inputs.get("release_kb") or {}
-check(
-    release_kb.get("type") == "boolean",
-    "the release_kb dispatch input is not a boolean",
-)
-check(
-    release_kb.get("default") is False,
-    "the release_kb dispatch input does not default to false",
-)
-
-# (h) the changes job refuses off-main dispatches as its first step,
-# adds the app selection only behind an explicit release_app dispatch,
-# and keeps the changed-path detection arms untouched.
-change_steps = (jobs.get("changes") or {}).get("steps") or []
-refusal = change_steps[0] if change_steps else {}
-check(
-    refusal.get("name") == "Refuse intentional releases off main",
-    "the changes job does not refuse off-main dispatches as its first step",
-)
-refusal_if = str(refusal.get("if") or "")
-expected_refusal = ("github.event_name == 'workflow_dispatch' "
-                    "&& github.ref != 'refs/heads/main'")
-check(
-    refusal_if == expected_refusal,
-    "the refusal step fires on the wrong event or ref",
-)
-refusal_run = str(refusal.get("run") or "")
-check(
-    "exit 1" in refusal_run and "github.ref" in refusal_run,
-    "the refusal step does not exit 1 naming the offending ref",
-)
-filter_step = next((s for s in change_steps if s.get("id") == "filter"), {})
-filter_run = str(filter_step.get("run") or "")
-for arm in ("services/api/*|apps/web/*|contracts/*|Dockerfile|"
-            ".dockerignore)",
-            "kb/*|services/ingest/*)",
-            "infra/terraform/main/*)",
-            "apps/power-platform/*)"):
-    check(arm in filter_run, f"the changed-path arm {arm!r} is missing")
-dispatch_guards = [
-    '[ "${{ github.event_name }}" = "workflow_dispatch" ]',
-    '[ "${{ github.event.inputs.release_app }}" = "true" ]',
-    '[ "${{ github.event.inputs.release_kb }}" = "true" ]',
-]
-for term in dispatch_guards:
-    check(term in filter_run,
-          f"the dispatch guard {term!r} is missing from the filter")
-
-# (i) the manifest and the summary name the trigger and how the app
-# was selected.
-check(
-    "trigger: $trigger" in identity_run,
-    "the manifest does not record the trigger",
-)
-check(
-    "selection_source" in identity_run
-    and '"dispatch_input"' in identity_run
-    and '"push_paths"' in identity_run,
-    "the manifest does not record the selection source",
-)
-check(
-    '$release_kb_selected == "true"' in identity_run
-    and "RELEASE_KB_SELECTED" in identity_run,
-    "the selection source does not consider the release_kb dispatch input",
-)
-summary_step = next(
-    (s for s in steps if "Selected components" in str(s.get("run") or "")),
-    {},
-)
-summary_run = str(summary_step.get("run") or "")
-check(
-    "dispatch_input (intentional release)" in summary_run
-    and "push_paths" in summary_run,
-    "the summary does not distinguish an intentional dispatch release",
-)
-check(
-    '[ "$RELEASE_KB_SELECTED" = "true" ]' in summary_run,
-    "the summary branch does not fire on a release_kb dispatch",
-)
-
-# Model GitHub's implicit success() guard, including skipped dependencies.
 def job_runs(job, results, outputs, **context):
+    """Model GitHub's implicit success() guard, including skipped needs."""
     expr = str(job.get("if") or "True")
-    needs = job.get("needs") or []
-    if isinstance(needs, str):
-        needs = [needs]
     explicit_status = re.search(r"(?:always|failure|cancelled|success)\(\)", expr)
-    if not explicit_status and any(not results.get(name, True) for name in needs):
+    if not explicit_status and any(
+        not results.get(name, True) for name in needs_of(job)
+    ):
+        return False
+    if explicit_status and context.get("cancelled"):
         return False
     return evaluate(expr, results, outputs, **context)
 
 
-import itertools
+# (a) The chain exists, and a production write has exactly one home.
+for name in ("changes", "validate", "infra-current", "app-release",
+             "release-eval", "release-summary", "approval-capture",
+             "expire-unapproved", "conditional-production"):
+    check(name in jobs, f"job '{name}' is missing")
+for name in ("ingest-release", "infra-release", "pp-release", "deploy-production",
+             "infra-apply", "ingest-production", "pp-production"):
+    check(name not in jobs,
+          f"job '{name}' is back in the release body: a production write "
+          "belongs to conditional-production or to the infra and ingest bodies")
+check(needs_of(jobs.get("app-release") or {}) == ["changes", "validate", "infra-current"],
+      "app-release no longer waits for validation and the applied-Terraform check")
+check(needs_of(jobs.get("release-summary") or {}) == ["changes", "app-release", "release-eval"],
+      "release-summary no longer needs the build and the evaluation")
+check(needs_of(jobs.get("approval-capture") or {}) == ["changes", "release-summary"],
+      "approval-capture no longer follows the summary")
+check({"release-summary", "approval-capture"} <= set(needs_of(jobs.get("conditional-production") or {})),
+      "conditional-production does not need the summary and the approval capture")
+
+# (b) The production job is bound to the protected demo environment, and
+# nothing else in the body is: only it may write production.
+legs = (jobs.get("conditional-production") or {})
+env = legs.get("environment")
+check((env.get("name") if isinstance(env, dict) else env) == "demo",
+      "conditional-production does not run under the demo environment")
+for name, job in jobs.items():
+    e = job.get("environment")
+    e = e.get("name") if isinstance(e, dict) else e
+    check(name == "conditional-production" or e != "demo",
+          f"{name} runs under the demo environment, which only promotion may")
+
+# (c) The summary condition keeps fail-closed status terms and needs both
+# the build and the evaluation to have succeeded.
+summary = jobs.get("release-summary") or {}
+summary_if = str(summary.get("if") or "")
+for term in ("always()", "!failure()", "!cancelled()",
+             "needs.app-release.result == 'success'",
+             "needs.release-eval.result == 'success'"):
+    check(term in summary_if, f"the release-summary condition lost {term!r}")
+
+# (d) The evidence step binds the staging proofs to the release identity
+# and fails closed: it runs before the upload, refuses every missing or
+# failing proof, and refuses an image that is not the built digest.
+steps = summary.get("steps") or []
+names = [str(s.get("name", "")) for s in steps]
+bind = [s for s in steps if str(s.get("name", "")).startswith("Bind actual staging proofs")]
+check(len(bind) == 1, "the summary has no single proof-binding step")
+upload_at = next((i for i, s in enumerate(steps)
+                  if "upload-artifact" in str(s.get("uses", ""))), None)
+bind_at = names.index(bind[0]["name"]) if bind else -1
+check(upload_at is not None and 0 <= bind_at < upload_at,
+      "the proof binding does not run before the artifact upload")
+upload = steps[upload_at] if upload_at is not None else {}
+check((upload.get("with") or {}).get("if-no-files-found") == "error",
+      "the identity upload no longer fails when a file is missing")
+bind_step = bind[0] if bind else {}
+bind_run = str(bind_step.get("run") or "")
+for term in ('[ "$READINESS" = true ]', '[ "$SMOKE" = pass ]', '[ "$BOT" = pass ]',
+             '[ "$ASSETS" = pass ]', '[ "$THEME" = pass ]', "exit 1",
+             "staging image binding differs", "release-identity.json",
+             "component_status", "staging_verification"):
+    check(term in bind_run, f"the proof binding lost {term!r}")
+bind_env = bind_step.get("env") or {}
+check({"APP_DIGEST", "READINESS", "SMOKE", "BOT", "ASSETS", "THEME"} <= set(bind_env),
+      "the proof binding does not read every staging proof")
+
+digest = "sha256:" + "a" * 64
+good = {"APP_DIGEST": digest, "READINESS": "true", "SMOKE": "pass", "BOT": "pass",
+        "ASSETS": "pass", "THEME": "pass", "GITHUB_SHA": "b" * 40,
+        "GITHUB_REPOSITORY": "fixture/repo"}
+shell_script = "\n".join(
+    line[10:] if line.startswith("          ") else line.strip()
+    for line in bind_run.splitlines()
+)
+
+
+def bind_shell(env_overrides, candidate_image=None):
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory)
+        (path / "evidence").mkdir()
+        image = candidate_image or ("ghcr.io/fixture/repo@" + digest)
+        (path / "evidence/candidate.json").write_text(json.dumps({"image": image}))
+        env = {**os.environ, **good, **env_overrides}
+        result = subprocess.run(["/bin/bash", "-eu", "-c", bind_run], cwd=directory,
+                                env=env, capture_output=True)
+        manifest = None
+        if (path / "release-identity.json").exists():
+            manifest = json.loads((path / "release-identity.json").read_text())
+        return result.returncode, manifest
+
+
+rc, manifest = bind_shell({})
+check(rc == 0, "valid staging proofs were rejected by the binding")
+if manifest:
+    check(manifest["image"] == "ghcr.io/fixture/repo@" + digest
+          and manifest["source_commit"] == "b" * 40,
+          "the identity does not carry the built image and the source commit")
+    check(manifest["staging_verification"] == {k: good[k] for k in
+          ("READINESS", "SMOKE", "BOT", "ASSETS", "THEME")},
+          "the identity does not record the staging proofs")
+    check(manifest["component_status"] == {"power_platform": "skipped_not_selected"},
+          "the identity does not record that Power Platform was not selected")
+    check("released" not in json.dumps(manifest["component_status"]),
+          "the preapproval identity claims a release")
+controls = 0
+for key, wrong in (("READINESS", ""), ("READINESS", "false"), ("SMOKE", ""),
+                   ("SMOKE", "fail"), ("BOT", ""), ("BOT", "fail"),
+                   ("ASSETS", ""), ("ASSETS", "fail"), ("THEME", ""),
+                   ("THEME", "fail")):
+    rc, manifest = bind_shell({key: wrong})
+    check(rc != 0 and manifest is None,
+          f"negative control: proof {key}={wrong!r} was admitted")
+    controls += 1
+rc, manifest = bind_shell({"APP_DIGEST": "sha256:" + "c" * 64})
+check(rc != 0 and manifest is None, "negative control: another digest was admitted")
+rc, manifest = bind_shell({}, candidate_image="ghcr.io/fixture/repo@sha256:" + "d" * 64)
+check(rc != 0 and manifest is None,
+      "negative control: a candidate with another image was admitted")
+controls += 2
+print(f"proof-binding controls: valid evidence passes, {controls} negative controls refuse")
+
+# (e) The caller-event, ref and ACT matrix: each job of the chain runs
+# exactly when the trusted-event conditions and the app selection say.
+selected_terms = ("needs.changes.outputs.app == 'true'",)
+for job_name in ("infra-current", "app-release"):
+    for term in selected_terms:
+        check(term in str((jobs.get(job_name) or {}).get("if") or ""),
+              f"the {job_name} condition lost {term!r}")
+trusted_gate = ("github.event_name != 'pull_request' "
+                "&& github.ref == 'refs/heads/main'")
+for leg in ("build-publish", "deploy-staging"):
+    check(str((app_jobs.get(leg) or {}).get("if") or "") == trusted_gate,
+          f"the app {leg} condition is not the trusted caller-event gate")
+check("== 'workflow_call'" not in app_text,
+      "the dead workflow_call gate still appears in app.yml")
+check("workflow_call" in app_text, "the app workflow_call trigger is missing")
+check("if: github.event_name == 'pull_request'" in app_text,
+      "the app pull-request build gate is missing")
 
 matrix_rows = 0
-for event, main, act, mask in itertools.product(
+for event, main, act, app, other in itertools.product(
     ("push", "workflow_dispatch", "schedule", "pull_request"),
-    (False, True), (False, True), range(32),
+    (False, True), (False, True), (False, True), (False, True),
 ):
-    selected = dict(zip(("app", "kb", "infra", "power_platform", "evaluation"),
-                        (bool(mask & (1 << bit)) for bit in range(5))))
-    outputs = {("changes", key): value for key, value in selected.items()}
-    results = {"changes": True, "validate": True,
-              "app-release": selected["app"], "ingest-release": selected["kb"],
-              "infra-release": selected["infra"], "pp-release": selected["power_platform"]}
-    trusted = event != "pull_request" and main
-    answer_selected = selected["app"] or selected["kb"] or selected["evaluation"]
-    results["release-eval"] = trusted and not act and answer_selected
+    outputs = {("changes", "app"): app, ("changes", "kb"): other,
+               ("changes", "evaluation"): other, ("changes", "infra"): other,
+               ("changes", "power_platform"): other}
     context = dict(event=event, main=main, act=act)
-    expected_summary = trusted and not act and any(selected.values())
-    for name, expected in (
-        ("app-release", trusted and selected["app"]),
-        ("ingest-release", trusted and selected["kb"]),
-        ("infra-release", trusted and selected["infra"]),
-        ("pp-release", trusted and selected["power_platform"]),
-        ("release-eval", trusted and not act and answer_selected),
-        ("release-summary", expected_summary),
-    ):
+    trusted = event != "pull_request" and main
+    results = {"changes": True, "validate": True}
+    expected = {
+        "infra-current": trusted and app,
+        "app-release": trusted and app,
+        "release-eval": trusted and not act and app,
+        "release-summary": trusted and not act and app,
+        "approval-capture": trusted and not act and app,
+        "expire-unapproved": trusted and not act and app,
+        "conditional-production": trusted and not act and app,
+    }
+    for name in ("infra-current", "app-release", "release-eval", "release-summary",
+                 "approval-capture", "expire-unapproved", "conditional-production"):
         actual = job_runs(jobs[name], results, outputs, **context)
-        check(actual == expected, f"matrix {name} {context} selection={mask}: expected={expected} actual={actual}")
-        matrix_rows += 1
-    results["release-summary"] = expected_summary
-    for name, component in (("deploy-production", "app"), ("ingest-production", "kb"),
-                            ("infra-apply", "infra"), ("pp-production", "power_platform")):
-        expected = expected_summary and selected[component]
-        actual = job_runs(jobs[name], results, outputs, **context)
-        check(actual == expected, f"matrix {name} {context} selection={mask}: expected={expected} actual={actual}")
+        check(actual == expected[name],
+              f"matrix {name} {context} app={app} other={other}: "
+              f"expected={expected[name]} actual={actual}")
+        results[name] = actual
         matrix_rows += 1
     for name in ("build-publish", "deploy-staging"):
         actual = evaluate(str(app_jobs[name]["if"]), {}, {}, **context)
-        check(actual == trusted, f"app matrix {name} {context}: expected={trusted} actual={actual}")
+        check(actual == trusted,
+              f"app matrix {name} {context}: expected={trusted} actual={actual}")
         matrix_rows += 1
 print(f"caller-event/ref/ACT/selection matrix: {matrix_rows} expected/actual comparisons")
 
-# Prove the matrix kills a lost trust gate and the KB-only implicit-skip regression.
+# (f) The matrix kills a lost trust gate and a lost implicit-skip guard,
+# and no leg admits a cancelled or failed release.
+control_outputs = {("changes", "app"): True}
+control_results = {"changes": True, "validate": True, "infra-current": True,
+                   "app-release": True, "release-eval": True,
+                   "release-summary": True, "approval-capture": True}
 mutated = dict(jobs["release-eval"])
 mutated["if"] = str(mutated["if"]).replace("github.event_name != 'pull_request'", "True")
-control_outputs = {("changes", "kb"): True}
-control_results = {"changes": True, "validate": True, "release-summary": True,
-                  "ingest-release": True, "app-release": False}
 check(job_runs(mutated, control_results, control_outputs, event="pull_request"),
       "trust-gate mutation was not detected by the PR negative control")
-mutated = dict(jobs["ingest-production"])
-mutated["if"] = str(mutated["if"]).replace(
-    "always() && !failure() && !cancelled() &&", "")
-check(not job_runs(mutated, control_results, control_outputs),
-      "implicit-skip mutation was not detected by the KB-only negative control")
-check(job_runs(jobs["ingest-production"], control_results, control_outputs),
-      "KB-only production is skipped behind a successful summary")
-for name in ("release-eval", "release-summary", "ingest-production"):
+mutated = dict(jobs["conditional-production"])
+mutated["if"] = str(mutated["if"]).replace("needs.approval-capture.result == 'success'", "True")
+check(job_runs(mutated, {**control_results, "approval-capture": False}, control_outputs),
+      "approval-capture mutation was not detected by the skipped-capture control")
+check(not job_runs(jobs["conditional-production"],
+                   {**control_results, "approval-capture": False}, control_outputs),
+      "promotion ran although the approval capture did not succeed")
+check(not job_runs(jobs["conditional-production"],
+                   {**control_results, "release-summary": False}, control_outputs),
+      "promotion ran although the release summary did not succeed")
+for name in ("release-eval", "release-summary", "approval-capture", "conditional-production"):
     check(not job_runs(jobs[name], control_results, control_outputs, cancelled=True),
           f"{name} admitted a cancelled release")
     check(not job_runs(jobs[name], control_results, control_outputs, failed=True),
           f"{name} admitted a failed release")
 
-# Run the actual fail-closed shell with valid evidence and one-field removals.
-import os
-import subprocess
-import tempfile
+# (g) The promotion job keeps its order and its recorded outcome: the
+# approved bytes are consumed before cloud authentication, promotion
+# precedes the readiness wait, the HTTP smoke and the bot proof, and the
+# outcome is recorded whatever happened.
+promo_steps = legs.get("steps") or []
+promo_names = [str(s.get("name") or s.get("uses") or "") for s in promo_steps]
 
-base = {name: "" for name in gate_step["env"]}
-base.update(APP_SELECTED="true", KB_SELECTED="true", INFRA_SELECTED="true", PP_SELECTED="true",
-              APP_DIGEST="sha256:" + "a" * 64, STAGING_READINESS="true", STAGING_SMOKE="pass",
-              STAGING_E2E="pass", STAGING_ASSETS="pass", STAGING_THEME="pass", EVAL_PASSED="true",
-              KB_COMMIT="b" * 40, DOC_COUNT="15", PLAN_HASH="c" * 64, PLAN_SAVED="true",
-              SOLUTION_VERSION="1.0.0", PP_STAGING_STATUS="pass", PLAN_METADATA='{"schema_version":1}')
-with tempfile.TemporaryDirectory() as directory:
-    def shell(env):
-        return subprocess.run(["/bin/sh", "-eu", "-c", gate_run], cwd=directory,
-                              env={**os.environ, **env}, capture_output=True).returncode
-    check(shell(base) == 0, "valid evidence rejected")
-    for key in ("APP_DIGEST", "STAGING_READINESS", "STAGING_SMOKE", "STAGING_E2E", "STAGING_ASSETS",
-                "STAGING_THEME", "EVAL_PASSED", "KB_COMMIT", "DOC_COUNT", "PLAN_HASH", "PLAN_SAVED",
-                "PLAN_METADATA", "SOLUTION_VERSION"):
-        changed = {**base, key: ""}
-        check(shell(changed) == 1, f"negative control admitted missing {key}")
-        print(f"negative control missing {key}: expected=1 actual={shell(changed)}")
-    for key, value in (("APP_DIGEST", "sha256:sha256:" + "a" * 64), ("DOC_COUNT", "-1"),
-                        ("KB_COMMIT", "main"), ("PLAN_HASH", "malformed")):
-        check(shell({**base, key: value}) == 1, f"negative control admitted malformed {key}")
 
-    import json
-    from pathlib import Path
+def at(prefix):
+    return next((i for i, n in enumerate(promo_names) if n.startswith(prefix)), -1)
 
-    candidate = {"image": "ghcr.io/fixture@sha256:" + "a" * 64, "revision": "ready",
-                "dataset_sha256": "d" * 64, "run_id": "fixture:1", "kb_source_commit": "b" * 40,
-                "index_snapshot_sha256": "e" * 64, "chat_model": {"name": "fixture", "version": "1"},
-                "answer_prompt_sha256": "f" * 64, "judge_prompt_sha256": "0" * 64}
-    evidence = {"release_evidence": {"candidate": candidate, "started_at": "start",
-                "completed_at": "finish", "expires_at": "expiry", "budgets": {"total_attempt_cap": 150},
-                "usage": {"judge_tokens_reserved": 100}}, "run": {"usage": {"judge_calls": 15}},
-                "gate": {"passed": True}}
-    path = Path(directory)
-    (path / "evidence").mkdir()
-    (path / "evidence/evaluation.json").write_text(json.dumps(evidence))
-    identity_step = next(s for s in steps if s.get("name") == "Write the release identity")
-    identity_env = {name: "" for name in identity_step["env"]}
-    identity_env.update(base, SOURCE_COMMIT="b" * 40, IMAGE_REPO="ghcr.io/fixture",
-                        RUN_URL="https://github.com/fixture/actions/runs/1", TRIGGER="push",
-                        GITHUB_STEP_SUMMARY=str(path / "summary"))
-    for selection in ("APP_SELECTED", "KB_SELECTED", "EVAL_SELECTED", "PP_SELECTED"):
-        env = {**identity_env, **{key: "false" for key in
-              ("APP_SELECTED", "KB_SELECTED", "EVAL_SELECTED", "INFRA_SELECTED", "PP_SELECTED")},
-              selection: "true"}
-        if selection == "PP_SELECTED":
-            env.update(EVAL_PASSED="", SOLUTION_VERSION="", PP_STAGING_STATUS="not_configured")
-        result = subprocess.run(["/bin/sh", "-eu", "-c", identity_step["run"]], cwd=directory,
-                                env={**os.environ, **env}, capture_output=True)
-        check(result.returncode == 0, f"approval artifact failed for {selection}")
-        if result.returncode:
-            continue
-        manifest = json.loads((path / "release-identity.json").read_text())
-        check("sha256:sha256:" not in manifest.get("image", ""), "approval digest doubled its algorithm")
-        check(manifest["proof_pointer"].endswith("#artifacts"), "approval proof pointer missing")
-        if selection == "PP_SELECTED":
-            check(manifest["component_status"]["power_platform"] == "skipped_not_configured",
-                  "unconfigured PP claimed approval readiness")
-        else:
-            check(manifest["evaluation"]["candidate"] == candidate, "approval candidate changed")
-            check(manifest["evaluation"]["gate"]["passed"], "approval omitted gate verdict")
-            check(manifest["evaluation"]["budgets"] == evidence["release_evidence"]["budgets"],
-                  "approval omitted budget evidence")
-        check(all(value != "released" for value in manifest["component_status"].values()),
-              "preapproval manifest claimed release")
-    print("approval artifact controls: app, KB, evaluation and unconfigured PP passed")
-    infra_doc = yaml.safe_load(Path(sys.argv[4]).read_text())
-    apply_steps = jobs["infra-apply"]["steps"]
-    apply = next(s for s in apply_steps if s.get("name") == "Apply the approved plan")
-    check(apply["run"].index("plan-evidence.py verify") < apply["run"].index("terraform apply"),
-          "plan freshness gate must run immediately before apply")
-    check("create" not in apply["run"], "apply must never regenerate a plan")
-    check("--approved ../../../approved/release-identity.json" in apply["run"],
-          "apply does not bind to the approved manifest")
-    save = next(s for s in infra_doc["jobs"]["terraform-demo"]["steps"]
-                if s.get("name") == "Save the plan for the approved apply")
-    check("tfplans/$plan_id.tfplan" in save["run"] and "tfplans/$plan_id.json" in save["run"],
-          "private plan and metadata paths are not per-attempt")
-    check("tfplans/demo.tfplan" not in str(doc) + str(infra_doc), "fixed plan blob survived")
-    env = {**identity_env, "PLAN_METADATA": json.dumps({"created_at": "created", "expires_at": "expiry",
-          "candidate_sha256": "a" * 64, "run_id": "123", "run_attempt": "1", "plan_id": "fresh"})}
-    result = subprocess.run(["/bin/sh", "-eu", "-c", identity_step["run"]], cwd=directory,
-                            env={**os.environ, **env}, capture_output=True)
-    check(result.returncode == 0, "plan metadata approval shell failed")
-    manifest = json.loads((path / "release-identity.json").read_text())
-    check(manifest["infrastructure_plan"] == json.loads(env["PLAN_METADATA"]),
-          "approval manifest changed plan metadata")
-    summary_text = (path / "summary").read_text()
-    check("Plan candidate_sha256" in summary_text and "Plan expires_at" in summary_text,
-          "reviewable summary omitted plan identity or expiry")
-    print("plan metadata approval and pre-apply wiring controls passed")
 
-# (j) the entrypoint is a thin locked wrapper and the body is a
-# reusable-only, lease-free workflow that calls the component bodies
-# directly rather than a locked entrypoint.
-wrapper_on = doc.get(True) if True in doc else (doc.get("on") or {})
-check(
-    set(wrapper_on) == {"push", "workflow_dispatch"},
-    f"the release wrapper triggers drifted: {sorted(wrapper_on)}",
-)
-check(
-    wrapper_on["push"].get("branches") == ["main"],
-    "the release wrapper push trigger does not target main only",
-)
-check(
-    isinstance(wrapper_on["push"].get("paths"), list)
-    and ".github/workflows/**" in wrapper_on["push"]["paths"],
-    "the release wrapper push paths lost the workflow arm",
-)
+order = [at("Verify same-run bytes"), at("azure/login"), at("Compare original dependencies"),
+         at("Wait for the approved image"), at("Smoke the production HTTP surface"),
+         at("Prove the production knowledge answer")]
+check(all(i >= 0 for i in order) and order == sorted(order),
+      f"the promotion steps are missing or out of order: {order}")
+record = next((s for s in promo_steps
+               if str(s.get("name", "")).startswith("Record actual conditional")), {})
+check(str(record.get("if") or "") == "always()",
+      "the promotion outcome is not recorded whatever happened")
+record_run = str(record.get("run") or "")
+check('"$UPDATED" = true' in record_run and '"$READINESS" = success' in record_run
+      and '"$SMOKE" = success' in record_run and '"$BOT" = success' in record_run
+      and "outcome=succeeded" in record_run,
+      "a promotion counts as succeeded without readiness, smoke and the bot proof")
+check("claim" in str(cand.get("on", cand.get(True)))
+      or "conditional_claim" in str(cand.get("on", cand.get(True))),
+      "the release body no longer takes the conditional claim")
+
+# (h) The release workflow_dispatch declares the intentional release
+# inputs, defaulting to false; the changes job refuses off-main
+# dispatches first, and keeps the changed-path arms.
+on_block = doc.get(True) if True in doc else (doc.get("on") or {})
+dispatch_inputs = (on_block.get("workflow_dispatch") or {}).get("inputs") or {}
+for key in ("release_app", "release_kb"):
+    flag = dispatch_inputs.get(key) or {}
+    check(flag.get("type") == "boolean", f"the {key} dispatch input is not a boolean")
+    check(flag.get("default") is False, f"the {key} dispatch input does not default to false")
+change_steps = (jobs.get("changes") or {}).get("steps") or []
+refusal = change_steps[0] if change_steps else {}
+check(refusal.get("name") == "Refuse intentional releases off main",
+      "the changes job does not refuse off-main dispatches as its first step")
+check(str(refusal.get("if") or "") == ("github.event_name == 'workflow_dispatch' "
+      "&& github.ref != 'refs/heads/main'"), "the refusal step fires on the wrong event or ref")
+check("exit 1" in str(refusal.get("run") or "") and "github.ref" in str(refusal.get("run") or ""),
+      "the refusal step does not exit 1 naming the offending ref")
+filter_run = str(next((s for s in change_steps if s.get("id") == "filter"), {}).get("run") or "")
+for arm in ("services/api/*|apps/web/*|contracts/*|Dockerfile|.dockerignore)",
+            "kb/*|services/ingest/*)", "infra/terraform/main/*|scripts/terraform-inputs.py)",
+            "apps/power-platform/*)", "eval/*)"):
+    check(arm in filter_run, f"the changed-path arm {arm!r} is missing")
+for term in ('[ "${{ github.event_name }}" = "workflow_dispatch" ]',
+             '[ "${{ github.event.inputs.release_app }}" = "true" ]',
+             '[ "${{ github.event.inputs.release_kb }}" = "true" ]'):
+    check(term in filter_run, f"the dispatch guard {term!r} is missing from the filter")
+check('[ "${{ github.event_name }}" = "push" ] && [ "$infra_changed" = true ]' in filter_run
+      and "app_changed=false" in filter_run,
+      "a push that changes infrastructure no longer leaves the release to the Infra run")
+
+# (i) The infra production leg applies only a fresh saved plan: the
+# freshness verification runs immediately before the apply, the apply never
+# regenerates a plan, is bound to the approved manifest, and per-attempt
+# plan paths keep a fixed plan blob from surviving.
+apply_steps = (infra_doc["jobs"].get("production-apply") or {}).get("steps") or []
+verify = next((s for s in apply_steps if s.get("name") == "Verify the saved plan"), {})
+apply = next((s for s in apply_steps if s.get("name") == "Apply the approved plan"), {})
+check(bool(verify) and bool(apply), "the verify and apply steps are missing")
+names_in_order = [s.get("name") for s in apply_steps]
+if verify and apply:
+    check(names_in_order.index("Verify the saved plan") < names_in_order.index("Apply the approved plan"),
+          "the saved plan is not verified before the apply step")
+    verify_run = str(verify.get("run") or "")
+    check("plan-evidence.py verify" in verify_run or "plan-evidence.py verify" in str(apply.get("run")),
+          "no plan freshness verification before the apply")
+apply_run = str(apply.get("run") or "")
+check("terraform apply" in apply_run, "the apply step does not apply")
+check(" plan " not in apply_run and "terraform plan" not in apply_run,
+      "apply must never regenerate a plan")
+# The saved plan is bound to the approved plan metadata (the production
+# plan job's output, approved at the demo environment), to this run and
+# attempt, and to the source commit; the apply step follows the
+# verification directly and applies the saved plan file only.
+for term in ("plan-evidence.py verify", "--approved approved.json",
+             '--source "$GITHUB_SHA"', '--run-id "$GITHUB_RUN_ID"',
+             '--attempt "$GITHUB_RUN_ATTEMPT"', "--candidate", "--plan tfplan",
+             "--metadata plan-metadata.json"):
+    check(term in str(verify.get("run")),
+          f"the saved plan verification lost {term!r}")
+if verify and apply:
+    check(names_in_order.index("Apply the approved plan")
+          == names_in_order.index("Verify the saved plan") + 1,
+          "a step sits between the plan verification and the apply")
+check("terraform apply -input=false tfplan" in apply_run,
+      "the apply does not apply exactly the saved plan file")
+save = next((s for p in (infra_doc["jobs"].get("production-plan") or {}).get("steps") or []
+             for s in [p] if s.get("name") == "Save the plan for the approved apply"), {})
+check("tfplans/$plan_id.tfplan" in str(save.get("run")) and "tfplans/$plan_id.json" in str(save.get("run")),
+      "private plan and metadata paths are not per-attempt")
+check("tfplans/demo.tfplan" not in str(doc) + str(cand) + str(infra_doc),
+      "a fixed plan blob survived")
+
+# (j) The entrypoint is a thin locked wrapper and the body is a
+# reusable-only, lease-free workflow that calls only the CI and app
+# bodies, never a locked entrypoint.
+check(set(on_block) == {"push", "workflow_dispatch"},
+      f"the release wrapper triggers drifted: {sorted(on_block)}")
+check(on_block["push"].get("branches") == ["main"],
+      "the release wrapper push trigger does not target main only")
+check(isinstance(on_block["push"].get("paths"), list)
+      and ".github/workflows/**" in on_block["push"]["paths"],
+      "the release wrapper push paths lost the workflow arm")
 wrapper_conc = doc.get("concurrency") or {}
-check(
-    wrapper_conc.get("group") == "shared-target-demo"
-    and wrapper_conc.get("cancel-in-progress") is False,
-    "the release wrapper does not hold the shared-target lease with "
-    "cancel-in-progress false",
-)
+check(wrapper_conc.get("group") == "shared-target-demo"
+      and wrapper_conc.get("cancel-in-progress") is False,
+      "the release wrapper does not hold the shared-target lease with "
+      "cancel-in-progress false")
 wrapper_jobs = doc.get("jobs") or {}
-check(
-    sorted(wrapper_jobs) == ["release"],
-    f"the release wrapper is not a single-job entrypoint: {sorted(wrapper_jobs)}",
-)
+check(sorted(wrapper_jobs) == ["release"],
+      f"the release wrapper is not a single-job entrypoint: {sorted(wrapper_jobs)}")
 release_job = wrapper_jobs.get("release") or {}
-check(
-    str(release_job.get("uses", "")).endswith("/release-candidate.yml"),
-    "the release wrapper does not call the release candidate body",
-)
-check(
-    release_job.get("secrets") == "inherit",
-    "the release wrapper call does not inherit secrets",
-)
-check(
-    release_job.get("permissions", {}).get("packages") == "write"
-    and release_job.get("permissions", {}).get("id-token") == "write",
-    "the release wrapper call does not grant the component legs their scopes",
-)
+check(str(release_job.get("uses", "")).endswith("/release-candidate.yml"),
+      "the release wrapper does not call the release candidate body")
+check(release_job.get("secrets") == "inherit",
+      "the release wrapper call does not inherit secrets")
+check(release_job.get("permissions", {}).get("packages") == "write"
+      and release_job.get("permissions", {}).get("id-token") == "write",
+      "the release wrapper call does not grant the component legs their scopes")
+check(release_job.get("permissions", {}).get("actions") == "write",
+      "the release wrapper call does not let expire-unapproved cancel a run")
 body_on = cand.get(True) if True in cand else (cand.get("on") or {})
-check(
-    set(body_on) == {"workflow_call"},
-    f"the release candidate body is not reusable-only: {sorted(body_on)}",
-)
-check(
-    "concurrency" not in cand,
-    "the release candidate body declares a workflow-level concurrency block",
-)
-body_uses = {
-    str(job.get("uses", "")).rsplit("/", 1)[-1]
-    for job in (cand.get("jobs") or {}).values()
-    if isinstance(job.get("uses"), str)
-}
-check(
-    {"ingest-candidate.yml", "infra-candidate.yml"} <= body_uses,
-    f"the release body does not call the ingest and infra bodies "
-    f"directly: {sorted(body_uses)}",
-)
-check(
-    "ingest.yml" not in body_uses and "infra.yml" not in body_uses,
-    "the release body calls a locked entrypoint instead of a body",
-)
+check(set(body_on) == {"workflow_call"},
+      f"the release candidate body is not reusable-only: {sorted(body_on)}")
+check("concurrency" not in cand,
+      "the release candidate body declares a workflow-level concurrency block")
+body_uses = {str(job.get("uses", "")).rsplit("/", 1)[-1]
+             for job in jobs.values() if isinstance(job.get("uses"), str)}
+check(body_uses == {"ci.yml", "app.yml"},
+      f"the release body does not call exactly the CI and app bodies: {sorted(body_uses)}")
+check(not body_uses & {"release.yml", "ingest.yml", "infra.yml"},
+      "the release body calls a locked entrypoint instead of a body")
 
 if failures:
     for message in failures:
         print(f"FAIL: {message}", file=sys.stderr)
     raise SystemExit(1)
-print("ok: the release summary skips workflow-only pushes, runs behind "
-      "a selected component, fails closed on missing evidence, and the "
+print("ok: the release summary binds proofs fail-closed, promotion is behind "
+      "the summary, the approval capture and the demo environment, and the "
       "app release legs gate on the trusted caller event")
 PY
 else
